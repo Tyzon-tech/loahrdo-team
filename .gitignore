@@ -36,3 +36,6 @@ dist-ssr
 *.sln
 *.sw?
 .aider*
+
+# Confidential attendance source workbooks
+*.xlsm

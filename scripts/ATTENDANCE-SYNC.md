@@ -14,7 +14,7 @@ This extends the existing `/leaves` and `/admin/late-absences` modules. Authenti
 
 ## Realtime test mode
 
-There is no scheduled 15-minute wait. A manual edit anywhere in a configured workbook (including its holiday and working-day inputs) flushes formulas and pushes that workbook's complete STAFF snapshot. Structural changes also push; duplicate edit/change events and formatting-only changes are excluded. The script waits for an in-progress push rather than dropping the last edit. Google may queue trigger execution, so this is near-realtime, not a zero-latency guarantee.
+There is no scheduled 15-minute wait. A manual edit anywhere in a configured workbook (including all 372 annual-record day cells in `B:NI`, holiday and working-day inputs) flushes formulas and pushes that workbook's complete STAFF snapshot. Do not filter the realtime edit trigger to only the first 341 day cells: the final 31 cells (`ME:NI`) are part of the annual date grid and must trigger a sync too. Structural changes also push; duplicate edit/change events and formatting-only changes are excluded. The script waits for an in-progress push rather than dropping the last edit. Google may queue trigger execution, so this is near-realtime, not a zero-latency guarantee.
 
 Employee, HRDO admin, and director pages refresh every second, including while the page is in a background tab. `ATTENDANCE_REFRESH_MS` in `src/lib/attendance.ts` owns this temporary testing interval. Sheet edits made through Google APIs or other scripts do not fire installable edit triggers automatically; those writers must call the sync explicitly.
 
@@ -23,8 +23,9 @@ No service account key is needed. The previous onEdit script must be removed/dis
 ## Layout and balance rules
 
 - `A1` is the currently selected month and `A2` is the tracker calendar year. A1 follows the active-month selector; changing it only changes the displayed month and must not shift record dates. The server maps the twelve 31-column blocks to January–December of A2.
+- The complete dated entries are read from `RECORDS <A2>`; `Copy of RECORDS <A2>` is supported when the exact tab is absent. Those 372 daily cells are matched to STAFF rows by employee name, while balances and identity remain sourced from STAFF. If the annual tab or a matching employee row is missing, the snapshot is rejected instead of syncing a blank or mismatched history.
 - STAFF row 3 is read as the tracker-calculated working-day calendar. Its formulas reflect the workbook's selected weekdays and holidays; leave requests and tracker write-backs reject dates not marked `TRUE`. Missing or invalid flags reject the snapshot instead of assuming weekdays.
-- All leave and attendance entries in the tracker calendar year are imported. A snapshot is authoritative within that year: existing entries absent from it are deactivated, and changed entries are updated without deleting their history. Previously synchronized years remain in employee history, and the month filter is built from all available record dates.
+- All leave and attendance entries in the tracker calendar year are imported. A snapshot is authoritative within that year: existing entries absent from it are deactivated, and changed entries are updated without deleting their history. Employee history shows only the active tracker year. Entries outside that year are deactivated on sync but remain stored for audit; matching entries can be reactivated when that year becomes active and is synced again.
 - Rows begin at 8. Blank rows remain in the snapshot so `(department_group, sheet_row_number)` never shifts during serialization.
 - Columns B:NI contain exactly 12 blocks of 31 days. Impossible dates (such as June 31 or February 30) are skipped. Offsets restart at day 1 for every block, including year boundaries and leap years.
 - NJ/NK are selected-month/cycle used totals; NW/NX/NY are authoritative remaining EL/SL/VL balances. Empty/error balances or unknown codes on valid dates reject the full snapshot, preserving the previous good data.
@@ -37,10 +38,10 @@ No service account key is needed. The previous onEdit script must be removed/dis
 
 | Sheet location                          | Owns                                               | Module handling                                                                                         |
 | --------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| A1/A2                                   | Selected month / calendar year                     | A1 only controls the displayed month; A2 determines January–December dates                             |
-| A3 and B2                               | Selected-month control and displayed month          | NJ is this selected month, not necessarily today's calendar month                                       |
-| B:NI                                    | January–December 31-day blocks of leave codes       | Synced history; impossible dates are skipped                                                            |
-| Row 3 / row 4                         | Cycle / selected-month working-day flags | Row 3 is synchronized for leave-date validation; sheet formulas own usage calculations |
+| A1/A2                                   | Selected month / calendar year                     | A1 only controls the displayed month; A2 determines January–December dates                              |
+| A3 and B2                               | Selected-month control and displayed month         | NJ is this selected month, not necessarily today's calendar month                                       |
+| B:NI                                    | January–December 31-day blocks of leave codes      | Synced history; impossible dates are skipped                                                            |
+| Row 3 / row 4                           | Cycle / selected-month working-day flags           | Row 3 is synchronized for leave-date validation; sheet formulas own usage calculations                  |
 | Holidays!B2:B12; Sheet3!D1:E7; OD8:OE17 | Holiday dates, weekday lookup, working-day choices | Recalculated in Sheets before each snapshot                                                             |
 | OA/OB code legend; NL5:NV5              | Code meanings and summary headings                 | Existing supported codes retain their meanings; changing codes requires matching application validation |
 | NJ / NK                                 | Selected-month / cycle usage                       | Displayed directly from the snapshot                                                                    |

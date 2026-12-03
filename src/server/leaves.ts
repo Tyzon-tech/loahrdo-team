@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type { RowDataPacket } from "mysql2/promise";
 import { all, run, withTransaction, type Db } from "./db";
 import { requireAttendanceSession } from "./attendance-auth";
@@ -19,7 +18,6 @@ import {
   type LeaveRequest,
 } from "@/lib/leaves";
 import { HRDO_BOOTSTRAP_ADMIN_EMAIL } from "@/lib/hrdo";
-import { sendLeaveEmail } from "./gmail";
 import { z } from "zod";
 
 type LeaveRow = RowDataPacket &
@@ -128,14 +126,7 @@ async function actor() {
     throw new AppError("Complete your account setup first.");
   return user;
 }
-async function queueEmail(db: Db, id: string, recipient: string, subject: string, message: string) {
-  await run(
-    "INSERT INTO leave_email_outbox (id,request_id,recipient,subject,message) VALUES (?,?,?,?,?)",
-    [randomUUID(), id, recipient, subject, message],
-    db,
-  );
-}
-async function notifyHr(db: Db, id: string, employee: string) {
+async function assertHrReviewerConfigured(db: Db) {
   const recipients = await all<Array<RowDataPacket & { email: string }>>(
     "SELECT DISTINCT u.email FROM users u LEFT JOIN hrdo_users h ON h.email=u.email WHERE u.is_super_admin=1 OR (h.is_external=0 AND h.role='hrdo_admin') OR u.email=?",
     [HRDO_BOOTSTRAP_ADMIN_EMAIL],
@@ -143,47 +134,6 @@ async function notifyHr(db: Db, id: string, employee: string) {
   );
   if (!recipients.length)
     throw new AppError("No HR reviewer is configured. Contact the administrator.");
-  for (const recipient of recipients)
-    await queueEmail(
-      db,
-      id,
-      recipient.email,
-      "Leave application: HR review required",
-      `${employee}'s leave has recommending approval and is ready for HR review.`,
-    );
-}
-export async function deliverLeaveEmails() {
-  // Lock each outbox row through delivery so concurrent requests cannot send it twice.
-  for (let count = 0; count < 10; count++) {
-    const processed = await withTransaction(async (db) => {
-      const rows = await all<
-        Array<RowDataPacket & { id: string; recipient: string; subject: string; message: string }>
-      >(
-        "SELECT * FROM leave_email_outbox WHERE sent_at IS NULL ORDER BY attempts, id LIMIT 1 FOR UPDATE",
-        [],
-        db,
-      );
-      const row = rows[0];
-      if (!row) return false;
-      try {
-        await sendLeaveEmail(row.recipient, row.subject, row.message);
-        await run(
-          "UPDATE leave_email_outbox SET sent_at=NOW(), attempts=attempts+1,last_error=NULL WHERE id=?",
-          [row.id],
-          db,
-        );
-      } catch (error) {
-        await run(
-          "UPDATE leave_email_outbox SET attempts=attempts+1,last_error=? WHERE id=?",
-          [(error instanceof Error ? error.message : "Delivery failed").slice(0, 500), row.id],
-          db,
-        );
-        return false;
-      }
-      return true;
-    });
-    if (!processed) break;
-  }
 }
 async function leaveReviewer(user: AttendanceViewer, db?: Db) {
   const reporting = await all<
@@ -247,10 +197,6 @@ export async function listLeaves() {
       [user.id],
     );
   }
-  const pending = await all<Array<RowDataPacket & { total: number }>>(
-    `SELECT COUNT(*) AS total FROM leave_email_outbox e JOIN leave_requests r ON r.id=e.request_id WHERE e.sent_at IS NULL AND (r.employee_id=? OR r.recommender_id=? ${admin ? "OR 1=1" : ""})`,
-    [user.id, user.id],
-  );
   return {
     requests: rows.map(decode),
     user,
@@ -265,7 +211,6 @@ export async function listLeaves() {
               : decodeWorkingDates(linkedProfiles[0].working_dates),
         }
       : null,
-    pendingEmails: Number(pending[0]?.total ?? 0),
     workdayCalendarAvailable,
     requiresPresident: reviewer.president,
     reviewerName: reviewer.head?.name ?? null,
@@ -358,22 +303,7 @@ export async function createLeave(input: unknown) {
         [profile["id"], date, data.id],
         db,
       );
-    await queueEmail(
-      db,
-      data.id,
-      head.email,
-      "Leave application: recommending approval required",
-      `${profile["full_name"]} submitted ${dates.length} day(s) of leave, ${dates[0]} to ${dates.at(-1)}. Review and sign in Leave & Attendance.`,
-    );
-    await queueEmail(
-      db,
-      data.id,
-      user.email,
-      "Your leave application was submitted",
-      `Your application is awaiting ${head.name}'s recommending approval, then HR review.`,
-    );
   });
-  await deliverLeaveEmails();
   return { id: data.id };
 }
 export async function decideLeave(input: unknown) {
@@ -440,7 +370,7 @@ export async function decideLeave(input: unknown) {
         [data.signature.image, rejected ? "rejected" : "pending_hr", data.note, data.id],
         db,
       );
-      if (!rejected) await notifyHr(db, data.id, row.employee_name);
+      if (!rejected) await assertHrReviewerConfigured(db);
     } else {
       const credited = rejected ? null : Boolean(data.credited);
       await run(
@@ -459,41 +389,7 @@ export async function decideLeave(input: unknown) {
       );
     }
     if (rejected) await run("DELETE FROM leave_request_days WHERE request_id=?", [data.id], db);
-    const employees = await all<Array<RowDataPacket & { email: string }>>(
-      "SELECT email FROM users WHERE id=?",
-      [row.employee_id],
-      db,
-    );
-    const employeeMessage = rejected
-      ? `Rejected. ${data.note}`
-      : !hr
-        ? "Your application is now awaiting HR review."
-        : data.credited
-          ? "HR has approved your leave. The tracker update is queued; view its status and signed form online."
-          : "HR has approved your leave as not credited. No SL/VL credits were deducted; HR will record it in the tracker using the institution's non-crediting process.";
-    await queueEmail(
-      db,
-      data.id,
-      employees[0]!.email,
-      `Leave application ${
-        rejected
-          ? "rejected"
-          : hr
-            ? data.credited
-              ? "approved by HR"
-              : "approved by HR (not credited)"
-            : "recommended for approval"
-      }`,
-      `${row.employee_name}: ${employeeMessage}`,
-    );
   });
-  await deliverLeaveEmails();
-  return { ok: true };
-}
-export async function retryLeaveDelivery() {
-  const user = await actor();
-  if (!attendanceAdminAllowed(user)) throw new AppError("Only HR may retry delivery.");
-  await deliverLeaveEmails();
   return { ok: true };
 }
 export async function leaveReportingLines() {
@@ -653,7 +549,6 @@ export async function leaveTrackerJobs(request: Request) {
       });
       return Response.json({ ok: true });
     }
-    await deliverLeaveEmails();
     const rows = await all<RowDataPacket[]>(
       `SELECT r.id,r.code,r.dates,r.credited,p.department_group,p.sheet_row_number,p.full_name,p.cycle_start,p.cycle_end,s.spreadsheet_id FROM leave_requests r JOIN hr_sheet_profiles p ON p.id=r.profile_id JOIN sheet_sources s ON s.staff_group=p.department_group WHERE r.status='approved' AND r.credited=1 AND r.sync_status IN ('pending','error') AND p.is_active=1 ORDER BY r.created_at LIMIT 20`,
     );

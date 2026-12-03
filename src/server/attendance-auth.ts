@@ -50,6 +50,10 @@ function mapAttendanceViewer(row: AttendanceAccount): AttendanceViewer | null {
   const hrdoAdmin =
     !row.hrdo_external &&
     (row.hrdo_role === "hrdo_admin" || row.email.toLowerCase() === HRDO_BOOTSTRAP_ADMIN_EMAIL);
+  const isInternalHrdoStaff =
+    row.hrdo_role === "hrdo_staff" &&
+    row.hrdo_external === 0 &&
+    row.hrdo_must_change_password === 0;
   return {
     id: row.id,
     name: row.name,
@@ -58,6 +62,7 @@ function mapAttendanceViewer(row: AttendanceAccount): AttendanceViewer | null {
     role: row.is_super_admin ? "SUPER_ADMIN" : hrdoAdmin ? "HRDO_ADMIN" : "EMPLOYEE",
     accountRole: row.role,
     hrdoUserId: hrdoAdmin ? row.hrdo_id : null,
+    ...(isInternalHrdoStaff ? { isInternalHrdoStaff } : {}),
     mustChangePassword: Boolean(
       row.must_change_password || (hrdoAdmin && row.hrdo_must_change_password),
     ),

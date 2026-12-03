@@ -154,7 +154,8 @@ function syncSources_(config, sources) {
 }
 
 function pushTracker_(config, source) {
-  var sheet = SpreadsheetApp.openById(source.id).getSheetByName('STAFF');
+  var spreadsheet = SpreadsheetApp.openById(source.id);
+  var sheet = spreadsheet.getSheetByName('STAFF');
   if (!sheet) throw new Error('STAFF tab was not found.');
   SpreadsheetApp.flush();
   var lastRow = Math.max(8, sheet.getLastRow());
@@ -163,6 +164,23 @@ function pushTracker_(config, source) {
   // Keep blank rows: the server links identities to the original sheet row number.
   var lastColumn = 441;
   var values = sheet.getRange(1, 1, lastRow, lastColumn).getValues();
+  var year = Number(values[1] && values[1][0]);
+  if (!isFinite(year) || year < 2000 || year > 2100) {
+    throw new Error('STAFF!A2 must contain a valid calendar year.');
+  }
+  var recordsSheet =
+    spreadsheet.getSheetByName('RECORDS ' + year) ||
+    spreadsheet.getSheetByName('Copy of RECORDS ' + year);
+  if (!recordsSheet) {
+    throw new Error('No annual record tab was found for ' + year + '. No snapshot was sent.');
+  }
+  var recordsLastRow = Math.max(8, recordsSheet.getLastRow());
+  if (recordsLastRow > 5000) throw new Error('Annual records exceed the supported 5000-row snapshot size.');
+  var recordValues = recordsSheet.getRange(1, 1, recordsLastRow, 373).getValues();
+  if (Number(recordValues[1] && recordValues[1][0]) !== year) {
+    throw new Error('Annual record tab year does not match STAFF!A2.');
+  }
+  mergeAnnualRecordDays_(values, recordValues);
   var shifted = String(values[4] && values[4][404] || "")
     .trim()
     .toLowerCase() === "leaves this month";
@@ -207,4 +225,35 @@ function pushTracker_(config, source) {
     if (attempt < 2) Utilities.sleep((attempt + 1) * 1000);
   }
   throw new Error('Webhook failed after three attempts. Check HRDO sync audit logs.');
+}
+
+function mergeAnnualRecordDays_(staffValues, recordValues) {
+  var recordsByName = Object.create(null);
+  for (var rowIndex = 7; rowIndex < recordValues.length; rowIndex++) {
+    var recordName = employeeRecordKey_(recordValues[rowIndex] && recordValues[rowIndex][0]);
+    if (!recordName || recordName.indexOf(',') === -1) continue;
+    if (recordsByName[recordName]) throw new Error('Duplicate employee rows in annual records.');
+    if (recordValues[rowIndex].length < 373) {
+      throw new Error('Annual record row ' + (rowIndex + 1) + ' is truncated before December 31.');
+    }
+    recordsByName[recordName] = recordValues[rowIndex];
+  }
+
+  for (var staffRow = 7; staffRow < staffValues.length; staffRow++) {
+    var employeeName = employeeRecordKey_(staffValues[staffRow] && staffValues[staffRow][0]);
+    if (!employeeName || employeeName.indexOf(',') === -1) continue;
+    var recordRow = recordsByName[employeeName];
+    if (!recordRow) {
+      throw new Error('No matching employee row in annual records for STAFF row ' + (staffRow + 1) + '.');
+    }
+    for (var dayColumn = 1; dayColumn <= 372; dayColumn++) {
+      staffValues[staffRow][dayColumn] = recordRow[dayColumn];
+    }
+  }
+}
+
+function employeeRecordKey_(value) {
+  return String(value || '').normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim().replace(/\s+/g, ' ').toUpperCase();
 }

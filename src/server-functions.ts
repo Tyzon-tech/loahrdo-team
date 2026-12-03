@@ -29,10 +29,6 @@ export const decideLeaveFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) =>
     runSafely(async () => (await import("./server/leaves")).decideLeave(data)),
   );
-export const retryLeaveDeliveryFn = createServerFn({ method: "POST" }).handler(async () =>
-  runSafely(async () => (await import("./server/leaves")).retryLeaveDelivery()),
-);
-
 export const bootstrapFn = createServerFn({ method: "GET" }).handler(async () => {
   try {
     const [
@@ -225,12 +221,6 @@ export const rejectPermissionSlipFn = createServerFn({ method: "POST" })
   .validator((input: unknown) => input)
   .handler(async ({ data }) =>
     runSafely(async () => (await import("./server/permission")).rejectPermissionSlip(data)),
-  );
-
-export const sendPermissionSlipReceiptFn = createServerFn({ method: "POST" })
-  .validator((input: unknown) => input)
-  .handler(async ({ data }) =>
-    runSafely(async () => (await import("./server/permission")).sendPermissionSlipReceipt(data)),
   );
 
 export const persistPermissionSlipReceiptFn = createServerFn({ method: "POST" })
@@ -641,6 +631,101 @@ export const listAttendanceAdminFn = createServerFn({ method: "POST" })
   .validator((input: unknown) => input)
   .handler(async ({ data }) =>
     runSafely(async () => (await import("./server/late-absences")).listAttendanceAdmin(data)),
+  );
+
+export const loadAttendanceWorkbookFn = createServerFn({ method: "POST" })
+  .validator((input: unknown) => input)
+  .handler(async ({ data }) =>
+    runSafely(async () =>
+      (await import("./server/attendance-workbooks")).loadAttendanceWorkbook(data),
+    ),
+  );
+
+export const listAttendanceWorkbookRegistryFn = createServerFn({ method: "POST" })
+  .validator((input: unknown) => input)
+  .handler(async () =>
+    runSafely(async () =>
+      (await import("./server/attendance-workbook-registry")).listAttendanceWorkbookRegistry(),
+    ),
+  );
+
+export const listAttendanceTrackersFn = createServerFn({ method: "POST" }).handler(async () =>
+  runSafely(async () =>
+    (await import("./server/attendance-workbook-registry")).listAttendanceTrackers(),
+  ),
+);
+
+export const attendanceExcelBrowserFn = createServerFn({ method: "POST" })
+  .validator((input: unknown) => input)
+  .handler(async ({ data }) =>
+    runSafely(async () =>
+      (await import("./server/attendance-excel-devices")).attendanceExcelBrowser(data),
+    ),
+  );
+
+export const attendanceExcelDeviceAdminFn = createServerFn({ method: "POST" })
+  .validator((input: unknown) => input)
+  .handler(async ({ data }) =>
+    runSafely(async () =>
+      (await import("./server/attendance-excel-devices")).attendanceExcelDeviceAdmin(data),
+    ),
+  );
+
+export const registerAttendanceWorkbookFn = createServerFn({ method: "POST" })
+  .validator((input: unknown) => input)
+  .handler(async ({ data }) =>
+    runSafely(async () =>
+      (await import("./server/attendance-workbook-registry")).registerAttendanceWorkbook(data),
+    ),
+  );
+
+export const issueAttendanceWorkbookConnectorFn = createServerFn({ method: "POST" })
+  .validator((input: unknown) => input)
+  .handler(async ({ data }) =>
+    runSafely(async () =>
+      (await import("./server/attendance-workbook-registry")).issueAttendanceWorkbookConnector(
+        data,
+      ),
+    ),
+  );
+
+export const createAttendanceWorkbookLaunchFn = createServerFn({ method: "POST" })
+  .validator((input: unknown) => input)
+  .handler(async ({ data }) =>
+    runSafely(async () => {
+      const { uri } = await (
+        await import("./server/attendance-workbook-registry")
+      ).createAttendanceWorkbookLaunch(data);
+      return { uri };
+    }),
+  );
+
+export const revokeAttendanceWorkbookConnectorFn = createServerFn({ method: "POST" })
+  .validator((input: unknown) => input)
+  .handler(async ({ data }) =>
+    runSafely(async () =>
+      (await import("./server/attendance-workbook-registry")).revokeAttendanceWorkbookConnector(
+        data,
+      ),
+    ),
+  );
+
+export const loadRegisteredAttendanceWorkbookFn = createServerFn({ method: "POST" })
+  .validator((input: unknown) => input)
+  .handler(async ({ data }) =>
+    runSafely(async () =>
+      (await import("./server/attendance-workbook-registry")).loadRegisteredAttendanceWorkbook(
+        data,
+      ),
+    ),
+  );
+
+export const saveAttendanceWorkbookFn = createServerFn({ method: "POST" })
+  .validator((input: unknown) => input)
+  .handler(async ({ data }) =>
+    runSafely(async () =>
+      (await import("./server/attendance-workbooks")).saveAttendanceWorkbook(data),
+    ),
   );
 
 export const listDirectorAttendanceFn = createServerFn({ method: "POST" })

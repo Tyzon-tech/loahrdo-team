@@ -265,7 +265,7 @@ export const COE_STATUS_HINTS: Record<CoeStatus, string> = {
     "HRDO needs more information. Open the request, read the message and submit the corrected details.",
   processing: "Your Certificate of Employment is being prepared and signed.",
   awaiting_review:
-    "HRDO emailed you a filled Word template. Please review it and contact HRDO if any information needs correction.",
+    "Review the COE request in the portal and contact HRDO if any information needs correction.",
   ready_for_pickup: "Your printed COE is ready. Claim it at the HRDO desk.",
   released: "Your Certificate of Employment has been released.",
   rejected: "HRDO could not process this request. Review the remarks and submit a new request.",
@@ -517,7 +517,7 @@ export const COE_REQUESTOR_GROUPS: CoeRequestorGroup[] = [
   {
     key: "awaiting_review",
     label: "Awaiting Your Review",
-    hint: "HRDO emailed you the filled Word template",
+    hint: "Review your COE request in the portal",
     statuses: ["awaiting_review"],
   },
   {

@@ -30,11 +30,11 @@ export const createPermissionSchema = z.object({
   employeeSignature: signatureImage,
 });
 
+
 export const approvePermissionSchema = z.object({
   id: z.string().uuid("Invalid permission slip reference."),
   signature: signatureImage,
   receiptImage,
-  sendEmail: z.boolean().default(true),
 });
 
 export const rejectPermissionSchema = z.object({

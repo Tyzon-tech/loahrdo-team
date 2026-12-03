@@ -189,15 +189,6 @@ function NotificationPreview({ email }: { email: EmailMessage }) {
   const stage = email.stage ? STAGES.find((item) => item.key === email.stage) : undefined;
   const r = request.data?.request;
   const returnedMessage = email.kind === "returned" ? splitReturnedReason(email.body) : undefined;
-  const deliveryStatus = (email.emailDeliveryStatus ?? "").trim().toLowerCase();
-  const deliveryStatusText =
-    deliveryStatus === "sent"
-      ? `Email sent to ${email.toEmail}.`
-      : deliveryStatus === "failed"
-        ? `Email not sent.${email.emailDeliveryMessage ? ` ${email.emailDeliveryMessage}` : ""}`
-        : deliveryStatus === "pending"
-          ? "Email delivery is pending or the delivery result has not been recorded yet."
-          : "This is an in-app notification. Email status is unavailable for older notifications.";
 
   function openRequest() {
     const target =
@@ -222,16 +213,7 @@ function NotificationPreview({ email }: { email: EmailMessage }) {
           <strong className="font-medium">Subject:</strong>{" "}
           <span className="font-medium [overflow-wrap:anywhere]">{email.subject}</span>
         </p>
-        <p
-          className={cn(
-            "mt-1",
-            deliveryStatus === "failed" && "text-destructive",
-            deliveryStatus === "sent" && "text-success",
-            deliveryStatus === "pending" && "text-warning",
-          )}
-        >
-          {deliveryStatusText}
-        </p>
+        <p className="mt-1">View request updates here in the portal.</p>
       </div>
       <div className="mx-auto min-w-0 max-w-xl p-4 sm:p-5">
         <div className="border-b-4 border-primary pb-3">

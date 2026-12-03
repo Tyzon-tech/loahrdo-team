@@ -11,7 +11,6 @@ import {
   CheckCircle2,
   CornerUpLeft,
   Info,
-  Mail,
   ArrowDownToLine,
   RefreshCw,
   Send,
@@ -257,7 +256,7 @@ function RequestDetailPage() {
                   {canSendTripTicket
                     ? detail.tripTicketAttached
                       ? "Trip Ticket Sent"
-                      : "Send Trip Ticket"
+                      : "Save Official Ticket"
                     : "Download Trip Ticket"}
                 </Link>
               </Button>
@@ -272,13 +271,13 @@ function RequestDetailPage() {
           icon={detail.tripTicketAttached ? CheckCircle2 : Info}
           title={
             detail.tripTicketAttached
-              ? "Trip Ticket successfully sent to the requisitioner's email."
-              : "Trip ticket is ready to send."
+              ? "Official trip ticket available in the portal."
+              : "Trip ticket is ready to save."
           }
         >
           {detail.tripTicketAttached
             ? "The requisitioner can view and download the ticket."
-            : "Use Send Trip Ticket above to attach the ticket to the requisitioner's notification."}
+            : "Use Save Official Ticket above to attach the ticket to the requisitioner's notification."}
         </Notice>
       )}
 
@@ -304,8 +303,8 @@ function RequestDetailPage() {
               Transport Services for review.
             </p>
             <p className="coe-success-message">
-              Please allow time for the review team to process your trip request. We will notify you
-              by email or in-app notifications if they need anything else.
+              Please allow time for the review team to process your trip request. Check the portal
+              for updates and requests for changes.
             </p>
             <p className="coe-success-reference">
               Request reference: <strong>{r.number}</strong>
@@ -589,13 +588,6 @@ function ActionPanel({
         ? "Request approved. The trip ticket is ready to send."
         : "Signed and forwarded to the next approver.",
     );
-    if (result.data.workflowEmail?.sent) {
-      toast.success(
-        `Approval notification emailed to ${result.data.workflowEmail.delivered} configured recipient(s).`,
-      );
-    } else if (result.data.workflowEmail) {
-      toast.error(result.data.workflowEmail.message);
-    }
     await refresh();
     if (stageKey === "approve") {
       await navigate({ to: "/print/$id", params: { id: r.id } });
@@ -616,13 +608,6 @@ function ActionPanel({
     }
     setRejectOpen(false);
     toast.success("Request returned to the requisitioner.");
-    if (result.data.workflowEmail?.sent) {
-      toast.success(
-        `Return notification emailed to ${result.data.workflowEmail.delivered} configured recipient(s).`,
-      );
-    } else if (result.data.workflowEmail) {
-      toast.error(result.data.workflowEmail.message);
-    }
     await refresh();
   }
 
@@ -917,9 +902,7 @@ function ActionPanel({
           </div>
         ) : null}
         <p className="flex min-w-0 items-start gap-1.5 break-words text-xs text-muted-foreground">
-          <Mail className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
-          The next approver receives an in-app notification and an email delivery attempt. Any email
-          failure is reported after you sign.
+          The next approver can see the request in the portal and receives an in-app notification.
         </p>
       </div>
 

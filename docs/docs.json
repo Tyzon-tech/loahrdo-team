@@ -78,7 +78,8 @@
         "icon": "server",
         "pages": [
           "technical/environment",
-          "technical/deployment"
+          "technical/deployment",
+          "technical/email-volume"
         ]
       },
       {

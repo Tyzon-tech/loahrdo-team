@@ -1,4 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import JSZip from "jszip";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RowDataPacket } from "mysql2/promise";
 import { all, run, getPool } from "@/server/db";
@@ -13,6 +17,21 @@ import {
   respondToAttendanceIncident,
 } from "@/server/attendance";
 import { handleSheetsSync } from "@/server/attendance-webhook";
+import { recordWorkbookSyncAuditEvent } from "@/server/attendance-workbook-sync-audit";
+import {
+  consumeAttendanceWorkbookLaunch,
+  createAttendanceWorkbookLaunch,
+  downloadAttendanceWorkbookConnectorVersion,
+  getAttendanceWorkbookConnectorState,
+  issueAttendanceWorkbookConnector,
+  listAttendanceWorkbookRegistry,
+  listAttendanceTrackers,
+  loadRegisteredAttendanceWorkbook,
+  manageAttendanceWorkbookLease,
+  registerAttendanceWorkbook,
+  revokeAttendanceWorkbookConnector,
+  syncAttendanceWorkbookConnector,
+} from "@/server/attendance-workbook-registry";
 import { markAttendanceNotificationRead } from "@/server/late-absences";
 import type { Viewer } from "@/lib/types";
 import type { HrdoViewer } from "@/lib/hrdo";
@@ -41,6 +60,7 @@ vi.mock("@/server/attendance-auth", () => {
       ...h,
       accountRole: "requisitioner",
       hrdoUserId: h.id,
+      isInternalHrdoStaff: h.role === "hrdo_staff" && !h.mustChangePassword,
       canChangePassword: true,
       needsProfileCompletion: false,
       role: h.role === "hrdo_admin" ? "HRDO_ADMIN" : "EMPLOYEE",
@@ -122,6 +142,14 @@ function snapshot(names = ["CONCEPCION, CARL CHRISTIAN", "CONCEPCION, LARIZA G."
     values,
   };
 }
+async function workbookBytes(marker: string) {
+  const zip = new JSZip();
+  zip.file("[Content_Types].xml", "<Types/>");
+  zip.file("xl/workbook.xml", "<workbook/>");
+  zip.file("xl/_rels/workbook.xml.rels", "<Relationships/>");
+  zip.file("xl/vbaProject.bin", marker);
+  return zip.generateAsync({ type: "nodebuffer" });
+}
 function claim() {
   return submitAttendanceClaim({
     firstName: "Carl Christian",
@@ -149,6 +177,14 @@ describe.skipIf(!safe)("attendance acceptance against isolated MySQL", () => {
     for (const table of [
       "attendance_incident_responses",
       "attendance_notifications",
+      "attendance_workbook_launch_tokens",
+      "attendance_workbook_leases",
+      "attendance_workbook_connector_operations",
+      "attendance_workbook_connectors",
+      "attendance_workbook_versions",
+      "attendance_workbook_registry",
+      "attendance_workbook_cycles",
+      "attendance_workbook_sync_audit_events",
       "attendance_profile_claims",
       "attendance_leave_incidents",
       "attendance_workday_calendars",
@@ -181,6 +217,395 @@ describe.skipIf(!safe)("attendance acceptance against isolated MySQL", () => {
   });
   afterAll(async () => {
     await (await getPool()).end();
+  });
+
+  it("persists workbook sync audit events idempotently without writing attendance rows", async () => {
+    const event = {
+      operationId: randomUUID(),
+      eventKey: "plan:baseline",
+      group: "BASIC_ED" as const,
+      actorId: superAdmin.id,
+      sourceVersion: "a".repeat(64),
+      payloadHash: "b".repeat(64),
+      eventType: "BLOCKED" as const,
+      rowsSeen: 1,
+      changesDetected: 0,
+      details: { blockers: ["HR_CALENDAR_VALIDATION_REQUIRED"] },
+      message: "HR_CALENDAR_VALIDATION_REQUIRED",
+    };
+
+    await expect(recordWorkbookSyncAuditEvent(event)).resolves.toEqual({ duplicate: false });
+    await expect(recordWorkbookSyncAuditEvent(event)).resolves.toEqual({ duplicate: true });
+    await expect(
+      recordWorkbookSyncAuditEvent({ ...event, message: "different event" }),
+    ).rejects.toThrow("already used for different event contents");
+    const stored = await all<Array<RowDataPacket & { event_type: string; details: unknown }>>(
+      "SELECT event_type, details FROM attendance_workbook_sync_audit_events WHERE operation_id = ?",
+      [event.operationId],
+    );
+    expect(stored).toHaveLength(1);
+    expect(stored[0]!.event_type).toBe("BLOCKED");
+    expect(JSON.stringify(stored[0]!.details)).toContain("HR_CALENDAR_VALIDATION_REQUIRED");
+    expect(await all("SELECT id FROM hr_sheet_profiles")).toHaveLength(0);
+    expect(await all("SELECT id FROM attendance_leave_incidents")).toHaveLength(0);
+  });
+
+  it("registers future calendar and academic cycles with immutable historical XLSM versions", async () => {
+    vi.mocked(viewer).mockResolvedValue(superAdmin);
+    const root = await mkdtemp(path.join(os.tmpdir(), "attendance-registry-"));
+    vi.stubEnv("ATTENDANCE_WORKBOOK_DIR", root);
+    try {
+      const original = await workbookBytes("original");
+      const first = {
+        cycleType: "CALENDAR_YEAR",
+        cycleLabel: "2028",
+        startsOn: "2028-01-01",
+        endsOn: "2028-12-31",
+        group: "BASIC_ED",
+        filename: "calendar.xlsm",
+        fileBase64: original.toString("base64"),
+      };
+      const initial = await registerAttendanceWorkbook(first);
+      vi.mocked(viewer).mockResolvedValue(null);
+      vi.mocked(hrdoViewer).mockResolvedValue({ ...hr, role: "hrdo_staff" });
+      const [tracker] = await listAttendanceTrackers();
+      expect(tracker).toEqual({
+        cycleId: initial.cycleId,
+        cycleLabel: "2028",
+        cycleType: "CALENDAR_YEAR",
+        workbookId: initial.workbookId,
+        group: "BASIC_ED",
+        filename: "calendar.xlsm",
+        currentUploadVerified: false,
+        lastFileSyncAt: null,
+        editing: "unavailable",
+      });
+      await expect(listAttendanceWorkbookRegistry()).rejects.toThrow("Only HRDO administrators");
+      await expect(registerAttendanceWorkbook(first)).rejects.toThrow("Only HRDO administrators");
+      await expect(
+        loadRegisteredAttendanceWorkbook({ versionId: initial.versionId }),
+      ).rejects.toThrow("Only HRDO administrators");
+      await expect(
+        issueAttendanceWorkbookConnector({ workbookId: initial.workbookId }),
+      ).rejects.toThrow("Only HRDO administrators");
+      vi.mocked(viewer).mockResolvedValue(employee);
+      await expect(listAttendanceTrackers()).rejects.toThrow("Only authorized HRDO personnel");
+      await expect(
+        createAttendanceWorkbookLaunch({
+          workbookId: initial.workbookId,
+          origin: "http://127.0.0.1:8081",
+        }),
+      ).rejects.toThrow("Only authorized HRDO personnel");
+      vi.mocked(viewer).mockResolvedValue(superAdmin);
+      await expect(registerAttendanceWorkbook(first)).resolves.toMatchObject({
+        versionId: initial.versionId,
+        duplicate: true,
+      });
+
+      const candidates = [
+        await workbookBytes("concurrent-edit-a"),
+        await workbookBytes("concurrent-edit-b"),
+      ];
+      const attempts = await Promise.allSettled(
+        candidates.map(async (candidate) => ({
+          candidate,
+          result: await registerAttendanceWorkbook({
+            ...first,
+            expectedVersionId: initial.versionId,
+            fileBase64: candidate.toString("base64"),
+          }),
+        })),
+      );
+      const winner = attempts.find((attempt) => attempt.status === "fulfilled");
+      const conflict = attempts.find((attempt) => attempt.status === "rejected");
+      expect(winner?.status).toBe("fulfilled");
+      expect(conflict?.status).toBe("rejected");
+      if (winner?.status !== "fulfilled" || conflict?.status !== "rejected") {
+        throw new Error("The workbook version lock did not resolve a concurrent update.");
+      }
+      expect(conflict.reason).toMatchObject({
+        message: expect.stringContaining("changed since the Desktop copy was opened"),
+      });
+      const { result: next, candidate: committedBytes } = winner.value;
+      await expect(
+        registerAttendanceWorkbook({
+          ...first,
+          expectedVersionId: initial.versionId,
+          fileBase64: (await workbookBytes("stale-conflicting-edit")).toString("base64"),
+        }),
+      ).rejects.toThrow("changed since the Desktop copy was opened");
+      await expect(
+        registerAttendanceWorkbook({
+          ...first,
+          expectedVersionId: initial.versionId,
+          fileBase64: committedBytes.toString("base64"),
+        }),
+      ).resolves.toMatchObject({ versionId: next.versionId, duplicate: true });
+      for (const group of ["COLLEGE", "NON_TEACHING"] as const) {
+        await registerAttendanceWorkbook({ ...first, group });
+      }
+      await registerAttendanceWorkbook({
+        cycleType: "ACADEMIC_CYCLE",
+        cycleLabel: "2042–2043",
+        startsOn: "2042-06-01",
+        endsOn: "2043-05-31",
+        group: "COLLEGE",
+        filename: "academic.xlsm",
+        fileBase64: committedBytes.toString("base64"),
+      });
+
+      const nonTeaching = catalogCycleWorkbookId(
+        await listAttendanceWorkbookRegistry(),
+        "2028",
+        "NON_TEACHING",
+      );
+      const enrollment = await issueAttendanceWorkbookConnector({ workbookId: nonTeaching.id });
+      const connectorState = await getAttendanceWorkbookConnectorState(enrollment.token);
+      expect(connectorState).toMatchObject({
+        workbookId: nonTeaching.id,
+        versionId: enrollment.versionId,
+        sha256: enrollment.sha256,
+      });
+      const connectedEdit = await workbookBytes("desktop-edited");
+      const connectorRequest = {
+        operationId: randomUUID(),
+        baseVersionId: enrollment.versionId,
+        fileBase64: connectedEdit.toString("base64"),
+      };
+      const connectorSaved = await syncAttendanceWorkbookConnector(
+        enrollment.token,
+        connectorRequest,
+      );
+      expect(
+        (
+          await downloadAttendanceWorkbookConnectorVersion(
+            enrollment.token,
+            connectorSaved.versionId,
+          )
+        ).bytes,
+      ).toEqual(connectedEdit);
+      await expect(
+        downloadAttendanceWorkbookConnectorVersion(enrollment.token, initial.versionId),
+      ).rejects.toThrow("not found for this connector");
+      await expect(
+        downloadAttendanceWorkbookConnectorVersion("x".repeat(43), connectorSaved.versionId),
+      ).rejects.toThrow("invalid, revoked, or no longer authorized");
+      const [connectorAudit] = await all<Array<RowDataPacket & { event_type: string }>>(
+        "SELECT event_type FROM attendance_workbook_sync_audit_events WHERE operation_id=?",
+        [connectorRequest.operationId],
+      );
+      expect(connectorAudit?.event_type).toBe("BLOCKED");
+      const synced = (await listAttendanceTrackers()).find(
+        (row) => row.workbookId === nonTeaching.id,
+      );
+      expect(synced).toMatchObject({
+        currentUploadVerified: true,
+        lastFileSyncAt: expect.any(String),
+      });
+      await expect(
+        syncAttendanceWorkbookConnector(enrollment.token, connectorRequest),
+      ).resolves.toMatchObject({ ...connectorSaved, duplicate: true });
+      await expect(
+        syncAttendanceWorkbookConnector(enrollment.token, {
+          ...connectorRequest,
+          fileBase64: (await workbookBytes("different-replay")).toString("base64"),
+        }),
+      ).rejects.toThrow("reused for different workbook contents");
+      await expect(
+        syncAttendanceWorkbookConnector(enrollment.token, {
+          ...connectorRequest,
+          operationId: randomUUID(),
+          fileBase64: (await workbookBytes("stale-offline-edit")).toString("base64"),
+        }),
+      ).rejects.toThrow("Connector conflict");
+      const refreshedConnectorState = await getAttendanceWorkbookConnectorState(enrollment.token);
+      expect(refreshedConnectorState.versionId).toBe(connectorSaved.versionId);
+
+      const revokedEnrollment = await issueAttendanceWorkbookConnector({
+        workbookId: nonTeaching.id,
+      });
+      await expect(getAttendanceWorkbookConnectorState(enrollment.token)).rejects.toThrow(
+        "invalid, revoked, or no longer authorized",
+      );
+      await expect(
+        downloadAttendanceWorkbookConnectorVersion(enrollment.token, connectorSaved.versionId),
+      ).rejects.toThrow("invalid, revoked, or no longer authorized");
+      expect(await getAttendanceWorkbookConnectorState(revokedEnrollment.token)).toMatchObject({
+        workbookId: nonTeaching.id,
+      });
+
+      const catalog = await listAttendanceWorkbookRegistry();
+      const yearCycle = catalog.find((cycle) => cycle.cycleLabel === "2028")!;
+      expect(yearCycle.workbooks.map((book) => book.group).sort()).toEqual([
+        "BASIC_ED",
+        "COLLEGE",
+        "NON_TEACHING",
+      ]);
+      const basic = yearCycle.workbooks.find((book) => book.group === "BASIC_ED")!;
+      expect(basic.versions.map((version) => version.id)).toEqual([
+        next.versionId,
+        initial.versionId,
+      ]);
+      expect(catalog.some((cycle) => cycle.cycleLabel === "2042–2043")).toBe(true);
+
+      await expect(
+        loadRegisteredAttendanceWorkbook({ versionId: initial.versionId }),
+      ).resolves.toMatchObject({ filename: "calendar.xlsm", base64: original.toString("base64") });
+      await expect(
+        loadRegisteredAttendanceWorkbook({ versionId: next.versionId }),
+      ).resolves.toMatchObject({ base64: committedBytes.toString("base64") });
+      expect(await all("SELECT id FROM hr_sheet_profiles")).toHaveLength(0);
+      expect(await all("SELECT id FROM attendance_leave_incidents")).toHaveLength(0);
+      expect(await all("SELECT id FROM leave_requests")).toHaveLength(0);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  function catalogCycleWorkbookId(
+    cycles: Awaited<ReturnType<typeof listAttendanceWorkbookRegistry>>,
+    label: string,
+    group: "BASIC_ED" | "COLLEGE" | "NON_TEACHING",
+  ) {
+    const workbook = cycles
+      .find((cycle) => cycle.cycleLabel === label)
+      ?.workbooks.find((entry) => entry.group === group);
+    if (!workbook) throw new Error(`Missing registered test workbook for ${label}/${group}.`);
+    return workbook;
+  }
+
+  it("issues independent workstation credentials, single-use launch links, and editing leases", async () => {
+    vi.mocked(viewer).mockResolvedValue(superAdmin);
+    const root = await mkdtemp(path.join(os.tmpdir(), "attendance-launch-"));
+    vi.stubEnv("ATTENDANCE_WORKBOOK_DIR", root);
+    try {
+      const bytes = await workbookBytes("launch-test");
+      await registerAttendanceWorkbook({
+        cycleType: "CALENDAR_YEAR",
+        cycleLabel: "2031",
+        startsOn: "2031-01-01",
+        endsOn: "2031-12-31",
+        group: "BASIC_ED",
+        filename: "launch.xlsm",
+        fileBase64: bytes.toString("base64"),
+      });
+      const catalog = await listAttendanceWorkbookRegistry();
+      const workbook = catalog
+        .find((cycle) => cycle.cycleLabel === "2031")
+        ?.workbooks.find((entry) => entry.group === "BASIC_ED");
+      if (!workbook) throw new Error("Missing launch-test workbook.");
+
+      const first = await issueAttendanceWorkbookConnector({
+        workbookId: workbook.id,
+        workstationName: "HR-PC-01",
+      });
+      const second = await issueAttendanceWorkbookConnector({
+        workbookId: workbook.id,
+        workstationName: "HR-PC-02",
+      });
+      await expect(getAttendanceWorkbookConnectorState(first.token)).resolves.toMatchObject({
+        workbookId: workbook.id,
+        workstationName: "HR-PC-01",
+      });
+      await expect(getAttendanceWorkbookConnectorState(second.token)).resolves.toMatchObject({
+        workbookId: workbook.id,
+        workstationName: "HR-PC-02",
+      });
+
+      await run(
+        "INSERT INTO hrdo_users (id,name,email,password_hash,role) VALUES (?, ?, ?, 'test', 'hrdo_staff')",
+        [other.id, other.name, other.email],
+      );
+      vi.mocked(viewer).mockResolvedValue(null);
+      vi.mocked(hrdoViewer).mockResolvedValue({ ...hr, ...other, role: "hrdo_staff" });
+      expect((await listAttendanceTrackers())[0]).toMatchObject({
+        editing: "available",
+        currentUploadVerified: false,
+        lastFileSyncAt: null,
+      });
+      const launch = await createAttendanceWorkbookLaunch({
+        workbookId: workbook.id,
+        origin: "https://hr.example.edu.ph",
+      });
+      await expect(
+        consumeAttendanceWorkbookLaunch(first.token, {
+          token: launch.token,
+          origin: "https://hr.example.edu.ph",
+        }),
+      ).resolves.toMatchObject({ workbookId: workbook.id, versionId: first.versionId });
+      const revokedStaffLaunch = await createAttendanceWorkbookLaunch({
+        workbookId: workbook.id,
+        origin: "https://hr.example.edu.ph",
+      });
+      await run("UPDATE hrdo_users SET is_external=1 WHERE id=?", [other.id]);
+      await expect(
+        consumeAttendanceWorkbookLaunch(first.token, {
+          token: revokedStaffLaunch.token,
+          origin: "https://hr.example.edu.ph",
+        }),
+      ).rejects.toThrow("invalid, expired, or already used");
+      vi.mocked(viewer).mockResolvedValue(superAdmin);
+      await expect(
+        consumeAttendanceWorkbookLaunch(first.token, {
+          token: launch.token,
+          origin: "https://hr.example.edu.ph",
+        }),
+      ).rejects.toThrow("invalid, expired, or already used");
+      await expect(
+        consumeAttendanceWorkbookLaunch(second.token, {
+          token: launch.token,
+          origin: "https://other.example.edu.ph",
+        }),
+      ).rejects.toThrow("invalid, expired, or already used");
+
+      const lease = await manageAttendanceWorkbookLease(first.token, { action: "acquire" });
+      expect((await listAttendanceTrackers())[0]?.editing).toBe("in-use");
+      await expect(
+        manageAttendanceWorkbookLease(second.token, { action: "acquire" }),
+      ).rejects.toThrow("Workbook is in use by HR-PC-01");
+      await expect(
+        manageAttendanceWorkbookLease(first.token, {
+          action: "renew",
+          leaseId: lease.leaseId,
+        }),
+      ).resolves.toMatchObject({ leaseId: lease.leaseId, released: false });
+      await expect(
+        manageAttendanceWorkbookLease(first.token, {
+          action: "release",
+          leaseId: lease.leaseId,
+        }),
+      ).resolves.toMatchObject({ released: true });
+      const secondLease = await manageAttendanceWorkbookLease(second.token, { action: "acquire" });
+      expect(secondLease.leaseId).not.toBe(lease.leaseId);
+
+      await revokeAttendanceWorkbookConnector({ connectorId: first.connectorId });
+      await expect(getAttendanceWorkbookConnectorState(first.token)).rejects.toThrow(
+        "invalid, revoked, or no longer authorized",
+      );
+      await expect(getAttendanceWorkbookConnectorState(second.token)).resolves.toMatchObject({
+        workbookId: workbook.id,
+      });
+      const catalogAfter = await listAttendanceWorkbookRegistry();
+      const active = catalogAfter
+        .find((cycle) => cycle.cycleLabel === "2031")
+        ?.workbooks.find((entry) => entry.group === "BASIC_ED");
+      expect(active?.connectors).toEqual([
+        expect.objectContaining({ workstationName: "HR-PC-02" }),
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("restricts registry listing, registration, and historical downloads to HR administrators", async () => {
+    vi.mocked(viewer).mockResolvedValue(employee);
+    await expect(listAttendanceWorkbookRegistry()).rejects.toThrow("Only HRDO administrators");
+    await expect(registerAttendanceWorkbook({})).rejects.toThrow("Only HRDO administrators");
+    await expect(loadRegisteredAttendanceWorkbook({ versionId: randomUUID() })).rejects.toThrow(
+      "Only HRDO administrators",
+    );
   });
 
   it("ingests all rows before accounts are claimed, then links only the exact given name", async () => {
@@ -218,14 +643,7 @@ describe.skipIf(!safe)("attendance acceptance against isolated MySQL", () => {
          (?,?,'2026-12-29','V','Vacation',1,NOW()),
          (?,?,'2026-12-30','ABSENT','Unexcused Absence',0,NOW()),
          (?,?,'2026-12-31','ABSENT','Unexcused Absence',0,NOW())`,
-      [
-        randomUUID(),
-        profiles[0]!.id,
-        randomUUID(),
-        profiles[0]!.id,
-        randomUUID(),
-        profiles[0]!.id,
-      ],
+      [randomUUID(), profiles[0]!.id, randomUUID(), profiles[0]!.id, randomUUID(), profiles[0]!.id],
     );
     await approveFirst();
 
@@ -269,7 +687,7 @@ describe.skipIf(!safe)("attendance acceptance against isolated MySQL", () => {
     expect(audit[0]!.message).toBeNull();
   });
 
-  it("shows synchronized history from years outside the current tracker cycle", async () => {
+  it("does not show stored history outside the current tracker cycle", async () => {
     await ingestSheetsSnapshot(snapshot());
     await approveFirst();
     const profiles = await all<Array<RowDataPacket & { id: string }>>(
@@ -282,7 +700,48 @@ describe.skipIf(!safe)("attendance acceptance against isolated MySQL", () => {
       [randomUUID(), profiles[0]!.id],
     );
 
-    expect((await getMyAttendance()).logs.map((log) => log.date)).toContain("2025-12-31");
+    expect((await getMyAttendance()).logs.map((log) => log.date)).not.toContain("2025-12-31");
+  });
+
+  it("retires records outside the tracker year on sync while preserving them in storage", async () => {
+    await ingestSheetsSnapshot(snapshot());
+    await approveFirst();
+    const profiles = await all<Array<RowDataPacket & { id: string }>>(
+      "SELECT id FROM hr_sheet_profiles WHERE sheet_row_number=8",
+    );
+    await run(
+      `INSERT INTO attendance_leave_incidents
+       (id,profile_id,incident_date,code,leave_type,credited_days,synced_at)
+       VALUES
+         (?,?,'2025-12-31','V','Vacation',1,NOW()),
+         (?,?,'2027-04-13','E','Emergency',1,NOW()),
+         (?,?,'2027-04-14','E','Emergency',1,NOW())`,
+      [randomUUID(), profiles[0]!.id, randomUUID(), profiles[0]!.id, randomUUID(), profiles[0]!.id],
+    );
+
+    const beforeSync = (await getMyAttendance()).logs.map((log) => log.date);
+    expect(beforeSync).not.toContain("2025-12-31");
+    expect(beforeSync).not.toContain("2027-04-13");
+    expect(beforeSync).not.toContain("2027-04-14");
+
+    await ingestSheetsSnapshot(snapshot());
+
+    const history = (await getMyAttendance()).logs.map((log) => log.date);
+    expect(history).not.toContain("2025-12-31");
+    expect(history).not.toContain("2027-04-13");
+    expect(history).not.toContain("2027-04-14");
+    const retained = await all<Array<RowDataPacket & { incident_date: string; is_active: number }>>(
+      `SELECT DATE_FORMAT(incident_date,'%Y-%m-%d') AS incident_date,is_active
+       FROM attendance_leave_incidents WHERE profile_id=?
+         AND incident_date IN ('2025-12-31','2027-04-13','2027-04-14')
+       ORDER BY incident_date`,
+      [profiles[0]!.id],
+    );
+    expect(retained.map((row) => [row.incident_date, row.is_active])).toEqual([
+      ["2025-12-31", 0],
+      ["2027-04-13", 0],
+      ["2027-04-14", 0],
+    ]);
   });
 
   it("updates every credit summary without changing unchanged attendance incidents", async () => {

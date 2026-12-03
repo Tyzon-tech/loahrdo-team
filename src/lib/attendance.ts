@@ -39,6 +39,7 @@ export function sheetNameKey(name: string) {
   return `${normalizeAttendanceName(last)},${normalizeAttendanceName(given)}`;
 }
 
+
 export const claimSchema = z
   .object({
     firstName: z.string().trim().min(1).max(100),
@@ -56,21 +57,10 @@ export const claimSchema = z
     "Enter your complete first and last names.",
   );
 
-
-
-
 export const claimApprovalSchema = z
   .object({
     claimId: z.uuid(),
     profileId: z.uuid(),
-  })
-  .strict();
-
-export const incidentResponseSchema = z
-  .object({
-    incidentId: z.uuid(),
-    revision: z.number().int().positive(),
-    explanation: z.string().trim().min(3).max(1000).optional(),
   })
   .strict();
 
@@ -102,4 +92,5 @@ export function attendanceMonths(dates: readonly string[]) {
       }).format(date),
     };
   });
+
 }

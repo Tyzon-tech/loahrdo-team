@@ -10,6 +10,7 @@ import { unwrap } from "@/lib/api";
 import { attendanceAdminAllowed } from "@/lib/attendance-access";
 import { ATTENDANCE_REFRESH_MS, DEPARTMENT_LABELS } from "@/lib/attendance";
 import { listAttendanceAdminFn, approveAttendanceClaimFn } from "@/server-functions";
+import { AttendanceWorkbookRegistry } from "@/components/attendance/AttendanceWorkbookRegistry";
 
 export const Route = createFileRoute("/admin/late-absences")({
   beforeLoad: ({ context }) => {
@@ -87,6 +88,7 @@ function AttendanceAdmin({ actorId }: { actorId: string }) {
           </Button>
         }
       />
+      <AttendanceWorkbookRegistry />
       <div className="grid gap-3 lg:grid-cols-3">
         {data.sources.map((source) => (
           <Section key={source.group} title={DEPARTMENT_LABELS[source.group]}>
@@ -106,6 +108,73 @@ function AttendanceAdmin({ actorId }: { actorId: string }) {
         Realtime testing: tracker edits push automatically, and this page refreshes every second. To
         push manually, run syncAllStaffGroupsNow in the script editor.
       </p>
+      <Section title="Attendance & leave records">
+        <p className="mb-3 text-sm text-muted-foreground">
+          Birthday Leave remains from the existing profile and is not recalculated by Excel sync.
+        </p>
+        {data.employees.length === 0 ? (
+          <EmptyState title="No employee records are available." />
+        ) : (
+          <div
+            className="overflow-x-auto"
+            tabIndex={0}
+            aria-label="Attendance and leave records; scroll horizontally to view all columns"
+          >
+            <table className="data-table w-full min-w-[920px] text-left text-sm">
+              <caption className="sr-only">
+                Employee attendance records and remaining leave credits
+              </caption>
+              <thead className="border-b text-xs uppercase text-muted-foreground">
+                <tr>
+                  {[
+                    "Employee",
+                    "Leaves month / year",
+                    "Remaining EL / SL / VL / BL",
+                    "Active records",
+                  ].map((heading) => (
+                    <th key={heading} scope="col" className="px-3 py-2">
+                      {heading}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {data.employees.map((employee) => (
+                  <tr key={employee.id} className="border-b last:border-0">
+                    <th scope="row" className="px-3 py-3 font-medium">
+                      {employee.fullName}
+                      <span className="mt-1 block text-xs font-normal text-muted-foreground">
+                        {DEPARTMENT_LABELS[employee.departmentGroup]} · STAFF row{" "}
+                        {employee.sheetRowNumber}
+                      </span>
+                    </th>
+                    <td className="whitespace-nowrap px-3 py-3">
+                      {employee.leavesThisMonth} / {employee.leavesThisYear}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-3">
+                      {employee.remainingEl} / {employee.remainingSl} / {employee.remainingVl} /{" "}
+                      {employee.remainingBl}
+                    </td>
+                    <td className="px-3 py-3">
+                      {employee.incidents.length === 0 ? (
+                        "None"
+                      ) : (
+                        <ul className="space-y-1">
+                          {employee.incidents.map((incident) => (
+                            <li key={incident.id}>
+                              {incident.date} · {incident.code} · {incident.creditedDays} day(s)
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Section>
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}

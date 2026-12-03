@@ -24,6 +24,11 @@ try {
     "20261124-attendance-portal-isolation.sql",
     "20261126-leave-requests.sql",
     "20261127-leave-working-day-calendar.sql",
+    "20261201-attendance-workbook-sync-audit.sql",
+    "20261201-attendance-workbook-registry.sql",
+    "20261202-attendance-workbook-connector.sql",
+    "20261203-attendance-workbook-launch.sql",
+    "20261204-attendance-excel-devices.sql",
   ]) {
     await connection.query(readFileSync(new URL(`./migrations/${file}`, import.meta.url), "utf8"));
   }

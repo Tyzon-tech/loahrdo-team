@@ -27,7 +27,6 @@ import {
 import { AppError, parseInput } from "@/lib/errors";
 import { normalizePhilippineMobileNumber } from "@/lib/validation";
 import { all, likePattern, run, withTransaction, type Db } from "../db";
-import { sendCoeReleaseEmail, sendCoeStatusEmail } from "../gmail";
 import { requireHrdoViewer } from "./auth";
 import { coeProcessingDeadline } from "@/lib/hrdo";
 
@@ -303,58 +302,6 @@ const SELECT_COLUMNS = `c.id, c.employee_id, c.employee_name, c.employee_email, 
 const ORDER_PENDING_FIRST = `FIELD(c.status, 'pending', 'under_review', 'correction_requested',
                                  'processing', 'awaiting_review', 'ready_for_pickup', 'released', 'rejected'),
                               c.deadline_at ASC, c.requested_at DESC`;
-
-async function notifyEmployeeOfCoeStatus(
-  status: CoeStatus,
-  request: { id: string; employee_name: string; employee_email: string },
-  title: string,
-  message: string,
-  attachment?: { filename: string; mime: string; content: Buffer },
-  subject?: string,
-) {
-  if (!request.employee_email) return undefined;
-
-  const row = await loadRow(request.id);
-  const emailResult = await sendCoeStatusEmail({
-    recipientName: request.employee_name || "Employee",
-    recipientEmail: request.employee_email,
-    requestId: request.id,
-    status,
-    ...(row.email_thread_id ? { threadId: row.email_thread_id } : {}),
-    title,
-    message,
-    ...(attachment ? { attachment } : {}),
-    ...(subject ? { subject } : {}),
-  });
-
-  if (!emailResult.sent) {
-    console.warn(`[coe] COE status email for ${request.id} failed: ${emailResult.message}`);
-  }
-  if (emailResult.threadId) {
-    await run("UPDATE hrdo_coe_requests SET email_thread_id = ? WHERE id = ?", [
-      emailResult.threadId,
-      request.id,
-    ]);
-  }
-
-  return emailResult;
-}
-
-async function loadDocumentForEmail(
-  requestId: string,
-): Promise<{ fileName: string; mime: string; content: Buffer } | null> {
-  const rows = await all<(RowDataPacket & { file_name: string; mime: string; content: Buffer })[]>(
-    "SELECT file_name, mime, content FROM hrdo_coe_documents WHERE request_id = ? LIMIT 1",
-    [requestId],
-  );
-  const row = rows[0];
-  if (!row) return null;
-  return {
-    fileName: row.file_name,
-    mime: row.mime,
-    content: Buffer.from(row.content),
-  };
-}
 
 async function addHistory(
   db: Db | undefined,
@@ -710,17 +657,9 @@ export async function markCoeViewed(input: unknown): Promise<CoeRequest> {
   requireStaff(viewer);
   const data = parseInput(idSchema, input);
 
-  let emailRecipient: { id: string; employee_name: string; employee_email: string } | null = null;
-
   await withTransaction(async (conn) => {
     const row = await loadRow(data.id, conn, true);
     if (row.status !== "pending") return;
-
-    emailRecipient = {
-      id: row.id,
-      employee_name: row.employee_name,
-      employee_email: row.employee_email,
-    };
     await run(
       `UPDATE hrdo_coe_requests
        SET status = 'under_review', processed_by_id = ?, processed_by_name = ?, updated_at = NOW()
@@ -733,18 +672,9 @@ export async function markCoeViewed(input: unknown): Promise<CoeRequest> {
       data.id,
       viewer,
       "viewed",
-      "Request viewed by HRDO; requestor was notified that the request is under review.",
+      "Request viewed by HRDO; status is under review in the portal.",
     );
   });
-
-  if (emailRecipient) {
-    await notifyEmployeeOfCoeStatus(
-      "under_review",
-      emailRecipient,
-      "HRDO has viewed your COE request.",
-      "Your request has been received and viewed by HRDO. It is now under review, and we will notify you if more information is needed.",
-    );
-  }
 
   return loadRequest(data.id);
 }
@@ -754,15 +684,8 @@ export async function verifyCoeRequest(input: unknown): Promise<CoeRequest> {
   requireStaff(viewer);
   const data = parseInput(idSchema, input);
 
-  let emailRecipient: { id: string; employee_name: string; employee_email: string } | null = null;
-
   await withTransaction(async (conn) => {
     const row = await loadRow(data.id, conn, true);
-    emailRecipient = {
-      id: row.id,
-      employee_name: row.employee_name,
-      employee_email: row.employee_email,
-    };
     if (row.status !== "pending" && row.status !== "under_review") {
       throw new AppError("Only new or under-review requests can be verified.");
     }
@@ -788,15 +711,6 @@ export async function verifyCoeRequest(input: unknown): Promise<CoeRequest> {
     );
   });
 
-  if (emailRecipient) {
-    await notifyEmployeeOfCoeStatus(
-      "under_review",
-      emailRecipient,
-      "Your COE request has been verified.",
-      "HRDO has checked the employee information and is now continuing with your request.",
-    );
-  }
-
   return loadRequest(data.id);
 }
 
@@ -805,15 +719,8 @@ export async function startCoeProcessing(input: unknown): Promise<CoeRequest> {
   requireStaff(viewer);
   const data = parseInput(idSchema, input);
 
-  let emailRecipient: { id: string; employee_name: string; employee_email: string } | null = null;
-
   await withTransaction(async (conn) => {
     const row = await loadRow(data.id, conn, true);
-    emailRecipient = {
-      id: row.id,
-      employee_name: row.employee_name,
-      employee_email: row.employee_email,
-    };
     if (row.status === "processing") {
       throw new AppError(
         `This request is already being processed by ${row.processed_by_name || "HRDO staff"}. Duplicate processing is not allowed.`,
@@ -840,15 +747,6 @@ export async function startCoeProcessing(input: unknown): Promise<CoeRequest> {
     );
   });
 
-  if (emailRecipient) {
-    await notifyEmployeeOfCoeStatus(
-      "processing",
-      emailRecipient,
-      "Your COE request is now being processed.",
-      "HRDO has started preparing your certificate and will update you if they need more information.",
-    );
-  }
-
   return loadRequest(data.id);
 }
 
@@ -857,15 +755,8 @@ export async function requestCoeCorrection(input: unknown): Promise<CoeRequest> 
   requireStaff(viewer);
   const data = parseInput(correctionSchema, input);
 
-  let emailRecipient: { id: string; employee_name: string; employee_email: string } | null = null;
-
   await withTransaction(async (conn) => {
     const row = await loadRow(data.id, conn, true);
-    emailRecipient = {
-      id: row.id,
-      employee_name: row.employee_name,
-      employee_email: row.employee_email,
-    };
     if (row.status === "correction_requested") {
       throw new AppError(
         `This request is already waiting for correction from the employee. Duplicate correction requests are not allowed.`,
@@ -891,15 +782,6 @@ export async function requestCoeCorrection(input: unknown): Promise<CoeRequest> 
     );
   });
 
-  if (emailRecipient) {
-    await notifyEmployeeOfCoeStatus(
-      "correction_requested",
-      emailRecipient,
-      "Action needed for your COE request.",
-      data.message,
-    );
-  }
-
   return loadRequest(data.id);
 }
 
@@ -908,15 +790,8 @@ export async function rejectCoeRequest(input: unknown): Promise<CoeRequest> {
   requireStaff(viewer);
   const data = parseInput(rejectSchema, input);
 
-  let emailRecipient: { id: string; employee_name: string; employee_email: string } | null = null;
-
   await withTransaction(async (conn) => {
     const row = await loadRow(data.id, conn, true);
-    emailRecipient = {
-      id: row.id,
-      employee_name: row.employee_name,
-      employee_email: row.employee_email,
-    };
     if (row.status === "rejected") {
       throw new AppError(
         "This request has already been rejected. Duplicate rejection is not allowed.",
@@ -934,15 +809,6 @@ export async function rejectCoeRequest(input: unknown): Promise<CoeRequest> {
     );
     await addHistory(conn, data.id, viewer, "rejected", `Request rejected: ${data.remarks}`);
   });
-
-  if (emailRecipient) {
-    await notifyEmployeeOfCoeStatus(
-      "rejected",
-      emailRecipient,
-      "Your COE request was not approved.",
-      data.remarks,
-    );
-  }
 
   return loadRequest(data.id);
 }
@@ -1152,7 +1018,7 @@ async function buildCoeTemplate(data: z.infer<typeof templateSchema>) {
   };
 }
 
-/** Builds the final COE file that HRDO sends to the requestor. */
+/** Builds the final COE file for HRDO review and portal release. */
 export async function generateCoeTemplate(input: unknown) {
   const viewer = await requireHrdoViewer();
   requireStaff(viewer);
@@ -1171,188 +1037,15 @@ export async function sendCoeTemplate(input: unknown) {
       "This is a hardcopy-only request. Download the final COE, print it, then mark the request ready for pickup.",
     );
   }
-  if (!request.employeeEmail) {
-    throw new AppError("This request has no employee email address to send the template to.");
-  }
-
-  const softCopyOnly = request.copyType === "soft";
-  const emailResult = await notifyEmployeeOfCoeStatus(
-    softCopyOnly ? "released" : "ready_for_pickup",
-    {
-      id: request.id,
-      employee_name: request.employeeName,
-      employee_email: request.employeeEmail,
-    },
-    softCopyOnly ? "Your COE soft copy has been sent." : "Your COE is ready.",
-    softCopyOnly
-      ? "HRDO has sent your Certificate of Employment soft copy. The request is now complete."
-      : "The soft copy is attached to this email. You may claim the hardcopy at the HRDO office.",
-    { filename: fileName, mime, content },
-    softCopyOnly
-      ? "Your Certificate of Employment soft copy"
-      : "Your final COE is ready; hardcopy available for pickup",
-  );
-
-  if (!emailResult?.sent) {
-    throw new AppError(
-      `The template could not be emailed to ${request.employeeEmail}. ${emailResult?.message ?? "Contact the system administrator."}`,
-    );
-  }
-
-  await withTransaction(async (conn) => {
-    const row = await loadRow(request.id, conn, true);
-    if (row.status === (softCopyOnly ? "released" : "ready_for_pickup")) return;
-    if (row.status !== "processing") {
-      throw new AppError(
-        "The Word template was emailed, but the request status changed before it could be updated. Refresh the request and contact an administrator if it still shows as processing.",
-      );
-    }
-
-    await run(
-      `UPDATE hrdo_coe_requests
-       SET status = ?, released_at = IF(? = 'released', NOW(), released_at),
-           released_by_name = IF(? = 'released', ?, released_by_name),
-           ready_at = IF(? = 'ready_for_pickup', NOW(), ready_at), updated_at = NOW()
-       WHERE id = ? AND status = 'processing'`,
-      [
-        softCopyOnly ? "released" : "ready_for_pickup",
-        softCopyOnly ? "released" : "ready_for_pickup",
-        softCopyOnly ? "released" : "ready_for_pickup",
-        softCopyOnly ? viewer.name : null,
-        softCopyOnly ? "released" : "ready_for_pickup",
-        request.id,
-      ],
-      conn,
-    );
-    await addHistory(
-      conn,
-      request.id,
-      viewer,
-      softCopyOnly ? "released" : "ready_for_pickup",
-      softCopyOnly
-        ? "COE soft copy sent to the requestor by email; request completed."
-        : "Final COE soft copy sent by email; printed hardcopy is ready for pickup.",
-    );
-  });
-
-  return { recipientEmail: request.employeeEmail };
+  const form = new FormData();
+  form.set("id", request.id);
+  form.set("file", new File([new Uint8Array(content)], fileName, { type: mime }));
+  await uploadCoeDocument(form);
+  return { ok: true as const };
 }
 
 export async function uploadCoeManualDelivery(input: unknown): Promise<CoeRequest> {
-  const viewer = await requireHrdoViewer();
-  requireStaff(viewer);
-  if (!(input instanceof FormData)) {
-    throw new AppError("Choose the COE file to send manually.");
-  }
-  const uploadedFile = input.get("file");
-  if (
-    !(uploadedFile instanceof Blob) ||
-    !("name" in uploadedFile) ||
-    typeof uploadedFile.name !== "string"
-  ) {
-    throw new AppError("Choose the COE file to send manually.");
-  }
-  const data = parseInput(uploadSchema, {
-    id: input.get("id"),
-    fileName: uploadedFile.name,
-  });
-  const bytes = Buffer.from(await uploadedFile.arrayBuffer());
-  const { mime } = await validateCoeDocumentUpload(data.fileName, bytes);
-  const request = await loadRow(data.id);
-
-  if (request.status !== "processing") {
-    throw new AppError("This request is no longer waiting for delivery.");
-  }
-  if (request.copy_type === "original") {
-    throw new AppError(
-      "This hardcopy-only request does not need a Gmail attachment. Mark it ready for pickup after printing.",
-    );
-  }
-  if (!request.employee_email) {
-    throw new AppError("This request has no employee email address for Gmail delivery.");
-  }
-
-  const softCopyOnly = request.copy_type === "soft";
-  const emailResult = await notifyEmployeeOfCoeStatus(
-    softCopyOnly ? "released" : "ready_for_pickup",
-    {
-      id: request.id,
-      employee_name: request.employee_name,
-      employee_email: request.employee_email,
-    },
-    softCopyOnly ? "Your COE soft copy has been sent." : "Your COE is ready.",
-    softCopyOnly
-      ? "HRDO has sent your Certificate of Employment soft copy."
-      : "The soft copy is attached to this email. You may claim the hardcopy at the HRDO office.",
-    { filename: data.fileName, mime, content: bytes },
-    softCopyOnly
-      ? "Your Certificate of Employment soft copy"
-      : "Your final COE is ready; hardcopy available for pickup",
-  );
-
-  if (!emailResult?.sent) {
-    throw new AppError(
-      `The uploaded COE could not be emailed to ${request.employee_email}. ${emailResult?.message ?? "Contact the system administrator."}`,
-    );
-  }
-
-  await withTransaction(async (conn) => {
-    const row = await loadRow(data.id, conn, true);
-    if (row.status !== "processing") {
-      throw new AppError(
-        "The COE was emailed, but the request status changed before it could be updated. Refresh the request and verify its status.",
-      );
-    }
-    const nextStatus = softCopyOnly ? "released" : "ready_for_pickup";
-    await run(
-      `INSERT INTO hrdo_coe_documents
-         (request_id, file_name, mime, size_bytes, content, uploaded_by_id, uploaded_by_name)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE
-         file_name = VALUES(file_name), mime = VALUES(mime), size_bytes = VALUES(size_bytes),
-         content = VALUES(content), uploaded_by_id = VALUES(uploaded_by_id),
-         uploaded_by_name = VALUES(uploaded_by_name), uploaded_at = NOW()`,
-      [data.id, data.fileName, mime, bytes.length, bytes, viewer.id, viewer.name],
-      conn,
-    );
-    await run(
-      `UPDATE hrdo_coe_requests
-       SET status = ?, released_at = IF(? = 'released', NOW(), released_at),
-           released_by_name = IF(? = 'released', ?, released_by_name),
-           ready_at = IF(? = 'ready_for_pickup', NOW(), ready_at),
-           processed_by_id = ?, processed_by_name = ?, updated_at = NOW()
-       WHERE id = ? AND status = 'processing'`,
-      [
-        nextStatus,
-        nextStatus,
-        nextStatus,
-        nextStatus === "released" ? viewer.name : null,
-        nextStatus,
-        viewer.id,
-        viewer.name,
-        data.id,
-      ],
-      conn,
-    );
-    await addHistory(
-      conn,
-      data.id,
-      viewer,
-      "document_uploaded",
-      `COE file uploaded and sent via Gmail (${data.fileName}).`,
-    );
-    await addHistory(
-      conn,
-      data.id,
-      viewer,
-      nextStatus,
-      nextStatus === "released"
-        ? "Final COE sent via Gmail; request completed."
-        : "Final COE sent via Gmail; printed hardcopy is ready for pickup.",
-    );
-  });
-
-  return loadRequest(data.id);
+  return uploadCoeDocument(input);
 }
 
 export async function uploadCoeDocument(input: unknown): Promise<CoeRequest> {
@@ -1376,15 +1069,6 @@ export async function uploadCoeDocument(input: unknown): Promise<CoeRequest> {
   const bytes = Buffer.from(await uploadedFile.arrayBuffer());
   const { mime } = await validateCoeDocumentUpload(data.fileName, bytes);
 
-  let releaseEmailPayload: {
-    requestId: string;
-    recipientName: string;
-    recipientEmail: string;
-    employeeName: string;
-    copyType: CoeCopyType;
-    attachment?: { filename: string; mime: string; content: Buffer };
-  } | null = null;
-
   await withTransaction(async (conn) => {
     const row = await loadRow(data.id, conn, true);
     if (row.status !== "processing") {
@@ -1399,7 +1083,7 @@ export async function uploadCoeDocument(input: unknown): Promise<CoeRequest> {
          (request_id, file_name, mime, size_bytes, content, uploaded_by_id, uploaded_by_name)
        VALUES (?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
-         file_name = VALUES(file_name), size_bytes = VALUES(size_bytes), content = VALUES(content),
+          file_name = VALUES(file_name), mime = VALUES(mime), size_bytes = VALUES(size_bytes), content = VALUES(content),
          uploaded_by_id = VALUES(uploaded_by_id), uploaded_by_name = VALUES(uploaded_by_name),
          uploaded_at = NOW()`,
       [data.id, data.fileName, mime, bytes.length, bytes, viewer.id, viewer.name],
@@ -1436,14 +1120,6 @@ export async function uploadCoeDocument(input: unknown): Promise<CoeRequest> {
         "released",
         "Signed COE released online to the employee.",
       );
-      releaseEmailPayload = {
-        requestId: data.id,
-        recipientName: row.employee_name,
-        recipientEmail: row.employee_email,
-        employeeName: row.employee_name,
-        copyType: row.copy_type,
-        attachment: { filename: data.fileName, mime, content: bytes },
-      };
     } else if (row.copy_type === "both") {
       await run(
         `UPDATE hrdo_coe_requests
@@ -1457,30 +1133,10 @@ export async function uploadCoeDocument(input: unknown): Promise<CoeRequest> {
         data.id,
         viewer,
         "ready_for_pickup",
-        "Signed soft copy released by email; printed hardcopy is ready for pickup at the HRDO desk.",
+        "Signed soft copy available in the portal; printed hardcopy is ready for pickup at the HRDO desk.",
       );
-      releaseEmailPayload = {
-        requestId: data.id,
-        recipientName: row.employee_name,
-        recipientEmail: row.employee_email,
-        employeeName: row.employee_name,
-        copyType: row.copy_type,
-        attachment: { filename: data.fileName, mime, content: bytes },
-      };
     }
   });
-
-  if (releaseEmailPayload) {
-    const emailResult = await sendCoeReleaseEmail(releaseEmailPayload);
-    if (!emailResult.sent) {
-      console.warn(
-        `[coe] Release email failed for ${(releaseEmailPayload as { requestId: string }).requestId}: ${emailResult.message}`,
-      );
-      throw new AppError(
-        `The COE was released in the system, but the employee email could not be sent: ${emailResult.message}`,
-      );
-    }
-  }
 
   return loadRequest(data.id);
 }
@@ -1490,7 +1146,7 @@ export async function markCoeReady(input: unknown): Promise<CoeRequest> {
   requireStaff(viewer);
   const data = parseInput(idSchema, input);
 
-  const emailRecipient = await withTransaction(async (conn) => {
+  await withTransaction(async (conn) => {
     const row = await loadRow(data.id, conn, true);
     if (row.status === "ready_for_pickup") {
       throw new AppError(
@@ -1525,35 +1181,7 @@ export async function markCoeReady(input: unknown): Promise<CoeRequest> {
       "ready_for_pickup",
       "Printed COE is ready for pickup at the HRDO desk.",
     );
-    return {
-      id: row.id,
-      employee_name: row.employee_name,
-      employee_email: row.employee_email,
-      copy_type: row.copy_type,
-    };
   });
-
-  const document =
-    emailRecipient.copy_type === "both" ? await loadDocumentForEmail(data.id) : undefined;
-  const isHardcopyOnly = emailRecipient.copy_type === "original";
-  await notifyEmployeeOfCoeStatus(
-    "ready_for_pickup",
-    emailRecipient,
-    isHardcopyOnly
-      ? "Your hardcopy COE is ready for pickup at HR."
-      : "Your COE is ready for pickup.",
-    isHardcopyOnly
-      ? "Your printed Certificate of Employment is ready for pickup at the HRDO office. Please visit HRDO to claim your hardcopy. No electronic copy is attached because you requested hardcopy only."
-      : "Please visit the HRDO office and present any required identification when claiming your certificate.",
-    document
-      ? {
-          filename: document.fileName,
-          mime: document.mime,
-          content: document.content,
-        }
-      : undefined,
-  );
-
   return loadRequest(data.id);
 }
 
@@ -1562,7 +1190,7 @@ export async function releaseCoeDocument(input: unknown): Promise<CoeRequest> {
   requireStaff(viewer);
   const data = parseInput(releaseSchema, input);
 
-  const { statusEmailRecipient } = await withTransaction(async (conn) => {
+  await withTransaction(async (conn) => {
     const row = await loadRow(data.id, conn, true);
     if (row.status === "released") {
       throw new AppError(
@@ -1587,35 +1215,7 @@ export async function releaseCoeDocument(input: unknown): Promise<CoeRequest> {
       "released",
       `Printed COE released to ${data.receivedByName}.`,
     );
-
-    return {
-      statusEmailRecipient: {
-        id: row.id,
-        employee_name: row.employee_name,
-        employee_email: row.employee_email,
-        copy_type: row.copy_type,
-      },
-    };
   });
-
-  // The combined-copy email is sent when the signed document is uploaded.
-  // Do not send it again when the employee later claims the printed copy.
-  if (statusEmailRecipient.copy_type === "both") {
-    return loadRequest(data.id);
-  }
-
-  const statusEmailResult = await notifyEmployeeOfCoeStatus(
-    "released",
-    statusEmailRecipient,
-    "Your COE has been released.",
-    "The HRDO staff has confirmed the release and the status is now complete.",
-  );
-  if (statusEmailResult && !statusEmailResult.sent) {
-    throw new AppError(
-      `The COE was released, but the status email could not be delivered: ${statusEmailResult.message}`,
-    );
-  }
-
   return loadRequest(data.id);
 }
 

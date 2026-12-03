@@ -9,7 +9,6 @@ import {
   Download,
   FileText,
   Info,
-  Mail,
   X,
   XCircle,
 } from "lucide-react";
@@ -39,7 +38,6 @@ import {
   approvePermissionSlipFn,
   getPermissionSlipFn,
   rejectPermissionSlipFn,
-  sendPermissionSlipReceiptFn,
   persistPermissionSlipReceiptFn,
 } from "@/server-functions";
 
@@ -231,11 +229,8 @@ function PermissionSlipDetailPage() {
   const [confirmedAgreement, setConfirmedAgreement] = useState(false);
   const [rejectionReason, setRejectionReason] = useState("");
   const [busy, setBusy] = useState(false);
-  const [sendingReceipt, setSendingReceipt] = useState(false);
   const [downloading, setDownloading] = useState(false);
-  const [receiptEmailedLocally, setReceiptEmailedLocally] = useState(false);
   const [receiptOpen, setReceiptOpen] = useState(false);
-  const [receiptSentSuccess, setReceiptSentSuccess] = useState(false);
 
   const slip = query.data;
   const isApproved = slip?.status === "approved";
@@ -260,7 +255,7 @@ function PermissionSlipDetailPage() {
           await unwrap(persistPermissionSlipReceiptFn({ data: { id: slip.id, receiptImage } }));
           if (!cancelled) archivedReceiptRef.current = true;
         } catch {
-          // The archive retry remains available from Download or Send Receipt.
+          // The archive retry remains available from Download Receipt.
         }
       })();
     }, 600);
@@ -269,17 +264,6 @@ function PermissionSlipDetailPage() {
       window.clearTimeout(timeoutId);
     };
   }, [slip, search.view, receiptOpen]);
-
-  const emailAlreadyDelivered =
-    receiptEmailedLocally ||
-    Boolean(
-      slip?.history.some(
-        (h) =>
-          h.message.toLowerCase().includes("receipt sent") ||
-          h.message.toLowerCase().includes("receipt emailed") ||
-          h.message.toLowerCase().includes("via gmail"),
-      ),
-    );
 
   async function handleApprove() {
     if (!slip || !signature) {
@@ -293,7 +277,6 @@ function PermissionSlipDetailPage() {
           data: {
             id: slip.id,
             signature: signature.image,
-            sendEmail: false,
           },
         }),
       );
@@ -320,16 +303,8 @@ function PermissionSlipDetailPage() {
     }
     setBusy(true);
     try {
-      const result = await unwrap(
-        rejectPermissionSlipFn({ data: { id: slip.id, reason: rejectionReason } }),
-      );
-      if (result.emailDelivery.sent) {
-        toast.success("Permission Slip rejected and employee was notified.");
-      } else {
-        toast.warning(
-          `Permission Slip rejected, but notification email was not sent: ${result.emailDelivery.message}`,
-        );
-      }
+      await unwrap(rejectPermissionSlipFn({ data: { id: slip.id, reason: rejectionReason } }));
+      toast.success("Permission Slip rejected. The decision is available in the portal.");
       setRejectOpen(false);
       setRejectionReason("");
       await Promise.all([
@@ -367,38 +342,6 @@ function PermissionSlipDetailPage() {
       receipt.style.maxWidth = previousMaxWidth;
       receipt.style.margin = previousMargin;
       receipt.style.transform = previousTransform;
-    }
-  }
-
-  async function handleSendReceiptEmail() {
-    if (!slip) return;
-    setSendingReceipt(true);
-    try {
-      const receiptImage = await captureReceiptImage();
-      const result = await unwrap(
-        sendPermissionSlipReceiptFn({
-          data: {
-            id: slip.id,
-            receiptImage,
-          },
-        }),
-      );
-      if (result.emailDelivery.sent) {
-        setReceiptEmailedLocally(true);
-        setReceiptSentSuccess(true);
-        await Promise.all([
-          queryClient.invalidateQueries({ queryKey: ["permission-slip", id] }),
-          queryClient.invalidateQueries({ queryKey: ["permission-slips"] }),
-        ]);
-      } else {
-        toast.error(`Failed to send email: ${result.emailDelivery.message}`);
-      }
-    } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : "Failed to email permission slip receipt.",
-      );
-    } finally {
-      setSendingReceipt(false);
     }
   }
 
@@ -441,55 +384,9 @@ function PermissionSlipDetailPage() {
   }
   if (!slip) return <p className="text-sm text-destructive">Permission Slip not found.</p>;
 
-  if (receiptSentSuccess) {
-    return (
-      <div className="coe-success-wrap">
-        <section
-          className="panel coe-success-card"
-          aria-labelledby="permission-receipt-success-title"
-        >
-          <div className="coe-success-logos" aria-label="Lyceum of Alabang and HRDO">
-            <img src="/loa-logo.png" alt="Lyceum of Alabang seal" />
-            <img src="/HRDO%20LOGO.png" alt="Human Resources Development Office logo" />
-          </div>
-          <div className="coe-success-icon" aria-hidden="true">
-            <Check />
-          </div>
-          <h1 id="permission-receipt-success-title">Permission Slip Receipt Sent Successfully</h1>
-          <p className="coe-success-lead">
-            The approved Permission Slip receipt has been emailed to {slip.employeeEmail}.
-          </p>
-          <p className="coe-success-message">
-            The employee can now view and download the official receipt from Gmail.
-          </p>
-          <p className="coe-success-reference">
-            Permission Slip reference: <strong>{slip.id}</strong>
-          </p>
-          <div className="coe-success-actions">
-            <Button type="button" onClick={() => setReceiptSentSuccess(false)}>
-              View receipt
-            </Button>
-            <Button type="button" variant="outline" asChild>
-              <Link
-                to="/permission-slips/$id"
-                params={{ id: slip.id }}
-                search={{ view: undefined }}
-              >
-                Back to request
-              </Link>
-            </Button>
-          </div>
-        </section>
-      </div>
-    );
-  }
-
   if (search.view === "receipt" || receiptOpen) {
     return (
       <div className="mx-auto w-full max-w-5xl space-y-6 relative z-0">
-        {sendingReceipt && (
-          <LoadingScreen label="Sending Permission Slip receipt" mode="overlay" immediate />
-        )}
         <div className="flex flex-col gap-3 border-b pb-4 sm:flex-row sm:items-center sm:justify-between">
           <Button
             type="button"
@@ -509,40 +406,17 @@ function PermissionSlipDetailPage() {
               variant="outline"
               className="gap-2"
               onClick={() => void handleDownloadReceipt()}
-              disabled={downloading || sendingReceipt}
+              disabled={downloading}
             >
               <Download className="h-4 w-4" />
               Download Receipt
             </Button>
-            {isHead && (
-              <Button
-                type="button"
-                className="gap-2"
-                onClick={() => void handleSendReceiptEmail()}
-                disabled={sendingReceipt || emailAlreadyDelivered}
-              >
-                <Mail className="h-4 w-4" />
-                {emailAlreadyDelivered ? "Receipt Sent" : "Send Receipt"}
-              </Button>
-            )}
           </div>
         </div>
 
-        {emailAlreadyDelivered ? (
-          <Notice
-            tone="success"
-            icon={CheckCircle2}
-            title={`Permission Slip receipt emailed to ${slip.employeeEmail} via Gmail.`}
-          >
-            The official permission slip receipt was successfully delivered to {slip.employeeEmail}.
-          </Notice>
-        ) : (
-          <Notice tone="info" icon={Info} title="Official Permission Slip Receipt">
-            {isHead
-              ? `Review the signed document below. Choose "Send Receipt" to deliver the softcopy to ${slip.employeeEmail}, or "Download Receipt" for local records.`
-              : "Here is your official approved Permission Slip receipt. You can download or print it as needed."}
-          </Notice>
-        )}
+        <Notice tone="info" icon={Info} title="Official Permission Slip Receipt">
+          Review the signed receipt below. You can download it for your records.
+        </Notice>
 
         <div className="overflow-hidden rounded-xl border bg-card p-2 shadow-sm sm:p-6">
           <PermissionSlipReceipt slip={slip} receiptRef={receiptRef} />
@@ -582,15 +456,6 @@ function PermissionSlipDetailPage() {
                   <FileText className="h-4 w-4" />
                   View Receipt
                 </Button>
-                {!isHead && emailAlreadyDelivered && (
-                  <span
-                    className="inline-flex items-center gap-1.5 rounded-sm border border-success/30 bg-success-soft px-2.5 py-1.5 text-xs font-medium text-success"
-                    role="status"
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden />
-                    Receipt Sent
-                  </span>
-                )}
               </div>
             )}
           </div>
@@ -601,11 +466,7 @@ function PermissionSlipDetailPage() {
 
       {isApproved && (
         <Notice tone="success" icon={CheckCircle2} title="Permission Slip has been approved.">
-          {emailAlreadyDelivered
-            ? `The official receipt was already emailed to ${slip.employeeEmail}.`
-            : isHead
-              ? `The official receipt is ready. Use "View Receipt" above, then choose "Send Receipt" when ready.`
-              : 'The official receipt is ready. Use "View Receipt" to open it.'}
+          The official receipt is ready. Use "View Receipt" to open or download it.
         </Notice>
       )}
 

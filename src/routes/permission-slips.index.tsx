@@ -196,7 +196,6 @@ function PermissionSlipsPage() {
     >
   >({});
   const [submittedId, setSubmittedId] = useState<string | null>(null);
-  const [emailSent, setEmailSent] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
 
   const today = new Date().toISOString().slice(0, 10);
@@ -285,7 +284,6 @@ function PermissionSlipsPage() {
         }),
       );
       setSubmittedId(result.id);
-      setEmailSent(result.emailDelivery.sent);
       setShowConfirm(false);
       toast.success("Permission Slip submitted successfully.");
       await queryClient.invalidateQueries({ queryKey: ["permission-slips", "mine"] });
@@ -315,7 +313,6 @@ function PermissionSlipsPage() {
 
   function submitAnotherRequest() {
     setSubmittedId(null);
-    setEmailSent(null);
     setDepartment(defaultDepartment);
     setRequestedDate("");
     setTimeOut("");
@@ -554,16 +551,9 @@ function PermissionSlipsPage() {
               Your request was sent to the Human Resources Development Office (HRDO).
             </p>
             <p className="coe-success-message">
-              The HRDO Director will review it. We’ll email{" "}
-              <strong>{permissionViewer?.email}</strong> when it is approved or needs more
-              information.
+              The HRDO Director will review it. Check My Permission Slips for the decision and your
+              receipt.
             </p>
-            {emailSent === false && (
-              <p role="status" className="coe-success-message text-amber-700">
-                The request was saved, but the HRDO notification email was not sent. You can still
-                track it below.
-              </p>
-            )}
             <p className="coe-success-reference">
               Reference ID: <strong>{submittedId}</strong>
             </p>

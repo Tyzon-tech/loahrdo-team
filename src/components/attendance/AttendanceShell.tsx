@@ -3,7 +3,11 @@ import { Link } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { CalendarDays, ClipboardCheck, LogOut, UserRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { attendanceAdminAllowed, type AttendanceViewer } from "@/lib/attendance-access";
+import {
+  attendanceAdminAllowed,
+  attendanceTrackerAllowed,
+  type AttendanceViewer,
+} from "@/lib/attendance-access";
 import { attendanceLogoutFn } from "@/server-functions";
 import { unwrap } from "@/lib/api";
 
@@ -18,6 +22,7 @@ export function AttendanceShell({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const admin = attendanceAdminAllowed(user);
+  const tracker = attendanceTrackerAllowed(user);
   async function signOut() {
     if (busy) return;
     setBusy(true);
@@ -45,6 +50,13 @@ export function AttendanceShell({
             label={admin ? "Sync & Claims" : "My Leave & Attendance"}
             icon={admin ? ClipboardCheck : CalendarDays}
           />
+          {tracker && (
+            <PortalLink
+              to="/leaves/attendance-tracker"
+              label="Attendance Tracker"
+              icon={CalendarDays}
+            />
+          )}
           {user.accountRole === "director" && (
             <PortalLink
               to="/director/late-absences"
@@ -79,6 +91,11 @@ export function AttendanceShell({
               {admin ? "Sync & Claims" : "Attendance"}
             </Link>
           </Button>
+          {tracker && (
+            <Button asChild className="min-h-11" variant="outline">
+              <Link to="/leaves/attendance-tracker">Attendance Tracker</Link>
+            </Button>
+          )}
           <Button asChild size="sm" variant="outline">
             <Link to="/leaves/account">Account</Link>
           </Button>
@@ -113,6 +130,7 @@ function PortalLink({
     | "/leaves"
     | "/leaves/account"
     | "/leaves/requests"
+    | "/leaves/attendance-tracker"
     | "/admin/late-absences"
     | "/director/late-absences";
   label: string;

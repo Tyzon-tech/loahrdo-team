@@ -2,8 +2,13 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createContext, runInContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
+import { parseStaffMatrix } from "@/lib/late-absences";
 
-function script(statuses: number[] = [], singleTracker = false) {
+function script(
+  statuses: number[] = [],
+  singleTracker = false,
+  recordsTab: "copy" | "exact" | "both" | "missing" | "mismatch" = "copy",
+) {
   const properties: Record<string, string> = {
     WEBHOOK_URL: "https://hrdo.example/api/webhooks/sheets-sync",
     WEBHOOK_SECRET: "a".repeat(40),
@@ -15,12 +20,42 @@ function script(statuses: number[] = [], singleTracker = false) {
     delete properties["COLLEGE_SPREADSHEET_ID"];
     delete properties["BASIC_ED_SPREADSHEET_ID"];
   }
-  const values = Array.from({ length: 8 }, () => Array(395).fill(""));
+  const values = Array.from({ length: 8 }, () => Array(441).fill(""));
   values[0]![0] = 6;
   values[1]![0] = 2026;
+  values[2]!.fill(true, 1, 373);
+  values[4]![404] = "Leaves This Month";
+  values[4]![410] = "Leaves This Year";
+  values[4]![417] = "TOTAL EL";
+  values[4]![418] = "TOTAL SL";
+  values[4]![419] = "TOTAL VL";
   values[7]![0] = "EMPLOYEE, TEST";
-  values[7]![386] = 4.5;
+  values[7]![404] = 0.5;
+  values[7]![410] = 0;
+  values[7]![417] = 4.5;
+  values[7]![418] = 5;
+  values[7]![419] = 5;
+  const recordValues = Array.from({ length: 8 }, () => Array(373).fill(""));
+  recordValues[0]![0] = 6;
+  recordValues[1]![0] = 2026;
+  recordValues[7]![0] = recordsTab === "mismatch" ? "DIFFERENT, EMPLOYEE" : "EMPLOYEE, TEST";
+  recordValues[7]![1] = "S";
+  recordValues[7]![372] = "E";
   const range = vi.fn(() => ({ getValues: () => values }));
+  const recordRange = vi.fn(() => ({ getValues: () => recordValues }));
+  const staffSheet = { getLastRow: () => 8, getRange: range };
+  const recordSheet = { getLastRow: () => 8, getRange: recordRange };
+  const getSheetByName = vi.fn((name: string) => {
+    if (name === "STAFF") return staffSheet;
+    if ((recordsTab === "exact" || recordsTab === "both") && name === "RECORDS 2026")
+      return recordSheet;
+    if (
+      (recordsTab === "copy" || recordsTab === "both" || recordsTab === "mismatch") &&
+      name === "Copy of RECORDS 2026"
+    )
+      return recordSheet;
+    return null;
+  });
   const fetch = vi.fn(() => ({
     getResponseCode: () => statuses.shift() ?? 200,
     getContentText: () => '{"ok":true}',
@@ -37,9 +72,7 @@ function script(statuses: number[] = [], singleTracker = false) {
     },
     SpreadsheetApp: {
       flush,
-      openById: () => ({
-        getSheetByName: () => ({ getLastRow: () => 8, getLastColumn: () => 395, getRange: range }),
-      }),
+      openById: () => ({ getSheetByName }),
     },
     UrlFetchApp: { fetch },
     Utilities: {
@@ -66,15 +99,28 @@ function script(statuses: number[] = [], singleTracker = false) {
     },
   });
   runInContext(readFileSync(resolve("scripts/Code.gs"), "utf8"), context);
-  return { context, properties, range, fetch, created, deleted, flush, waitLock, releaseLock };
+  return {
+    context,
+    properties,
+    range,
+    recordRange,
+    getSheetByName,
+    fetch,
+    created,
+    deleted,
+    flush,
+    waitLock,
+    releaseLock,
+  };
 }
 
 describe("ready-to-paste Apps Script", () => {
-  it("pushes three complete STAFF grids with the correct header, summaries and row positions", () => {
+  it("pushes full-year dates from the annual record tab while retaining STAFF balances", () => {
     const s = script();
     runInContext("syncAllStaffGroupsNow()", s.context);
     expect(s.fetch).toHaveBeenCalledTimes(3);
-    expect(s.range).toHaveBeenCalledWith(1, 1, 8, 395);
+    expect(s.range).toHaveBeenCalledWith(1, 1, 8, 441);
+    expect(s.recordRange).toHaveBeenCalledWith(1, 1, 8, 373);
     const payloads = s.fetch.mock.calls.map((args) => {
       const options = (args as unknown[])[1] as {
         headers: Record<string, string>;
@@ -87,8 +133,43 @@ describe("ready-to-paste Apps Script", () => {
     });
     expect(payloads.map((p) => p.departmentGroup)).toEqual(["NON_TEACHING", "COLLEGE", "BASIC_ED"]);
     expect(payloads[0].values[0][0]).toBe(6);
-    expect(payloads[0].values[7][386]).toBe(4.5);
+    expect(payloads[0].values[7][1]).toBe("S");
+    expect(payloads[0].values[7][372]).toBe("E");
+    const matrix = parseStaffMatrix(payloads[0].values.map((row: unknown[]) => row.map(String)));
+    expect(matrix.rows[0]?.logs.map((log) => [log.incidentDate, log.code])).toEqual([
+      ["2026-01-01", "S"],
+      ["2026-12-31", "E"],
+    ]);
+    expect(matrix.rows[0]?.balance).toMatchObject({
+      leavesThisMonth: 0.5,
+      remEl: 4.5,
+      remSl: 5,
+      remVl: 5,
+      remBl: 1,
+      leavesThisYear: 1.5,
+    });
     expect(s.releaseLock).toHaveBeenCalledOnce();
+  });
+  it("prefers an exact annual record tab when both exact and copied tabs are present", () => {
+    const s = script([], false, "both");
+    runInContext("syncAllStaffGroupsNow()", s.context);
+    expect(s.fetch).toHaveBeenCalledTimes(3);
+    expect(s.recordRange).toHaveBeenCalledTimes(3);
+    expect(s.getSheetByName).not.toHaveBeenCalledWith("Copy of RECORDS 2026");
+  });
+  it("does not push an authoritative blank snapshot when the annual record tab is missing", () => {
+    const s = script([], false, "missing");
+    expect(() => runInContext("syncAllStaffGroupsNow()", s.context)).toThrow(
+      "No annual record tab was found for 2026",
+    );
+    expect(s.fetch).not.toHaveBeenCalled();
+  });
+  it("rejects an annual record row that cannot be matched to its STAFF employee", () => {
+    const s = script([], false, "mismatch");
+    expect(() => runInContext("syncAllStaffGroupsNow()", s.context)).toThrow(
+      "No matching employee row in annual records for STAFF row 8",
+    );
+    expect(s.fetch).not.toHaveBeenCalled();
   });
   it("retries the identical snapshot after a transient failure", () => {
     const s = script([500, 200]);
@@ -133,10 +214,10 @@ describe("ready-to-paste Apps Script", () => {
     expect(s.created).toHaveLength(0);
     expect(s.deleted).toHaveLength(0);
   });
-  it("pushes the edited workbook immediately after flushing formulas", () => {
+  it("pushes edits in the final annual-record columns immediately", () => {
     const s = script();
     runInContext(
-      "syncStaffEdit({source: {getId: function() {return 'non_teaching_sheet'}}})",
+      "syncStaffEdit({source: {getId: function() {return 'non_teaching_sheet'}}, range: {getColumn: function() {return 351}, getLastColumn: function() {return 351}}})",
       s.context,
     );
     expect(s.fetch).toHaveBeenCalledOnce();

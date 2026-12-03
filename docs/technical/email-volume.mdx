@@ -1,0 +1,26 @@
+---
+title: "Email volume and portal notifications"
+description: "Email send policy, per-module estimates, and how to check actual Gmail usage."
+sidebarTitle: "Email volume"
+---
+
+## Current send policy
+
+Request workflow updates and final documents stay in the authenticated portal. This includes approvals, rejections, corrections, and signed files. Gmail is reserved for account access: registration and password-recovery codes, plus temporary passwords for administrator-created or reset accounts. Google sign-in does not send an application email.
+
+| Module                    | Request-related Gmail sends after this change                 | Where to check                                                |
+| ------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------- |
+| Vehicle Trip Ticket       | 0 per request, regardless of approval steps or ticket updates | `/requests`, `/notifications`, `/print/$id`                   |
+| COE                       | 0 per request, including soft-copy delivery and pickup status | `/hrdo/coe`, `/hrdo/coe/$id`                                  |
+| Permission Slip           | 0 per request, including review and receipt                   | `/permission-slips`, `/permission-slips/$id`                  |
+| Late and Absences / Leave | 0 per incident or leave request                               | `/leaves/requests` and attendance notifications in the portal |
+
+The request-related estimate is **0 sends for every 100 requests in each module**. It is a code-path estimate, not a measurement of past or future Gmail traffic. The count of account-access emails depends on user actions, not the number of requests: each successfully delivered registration or recovery code costs one send, and each delivered temporary-password message costs one send. A resend, recovery retry, or administrator reset adds another send. Four request modules share these authentication paths, so allocating those messages to a specific module requires mailbox log data.
+
+## Compare usage with the old workflow
+
+Previously, vehicle requests sent a message to each configured approver or alternate at workflow stages, and the official ticket could be emailed separately. COE sent status updates across processing stages and emailed the final soft copy. Permission Slips emailed each configured signatory on submission and could email decisions and a receipt. Leave applications queued messages for the employee and reviewers. The number of recipients, returns, retries, and re-uploads varies, so there is no reliable single historical sends-per-request figure.
+
+To estimate **monthly sends saved** using your own data, count successful Gmail sends for these request workflows in a representative month, then subtract the new request-related estimate of zero. Do not use `notifications` or the old `leave_email_outbox` rows as a delivered-mail count: those tables can include unsent, failed, and historical entries. The old leave outbox is no longer drained by the application; existing rows are not deleted.
+
+To measure remaining usage, use the sender mailbox's Sent folder or Google Workspace email logs for the same period. Separate verification/recovery and temporary-password subjects from any messages sent manually or by other apps using the same mailbox. Compare successful deliveries, not API attempts. The application does not currently expose a per-module email-send counter or scheduled report; this page provides the reproducible accounting method rather than an invented live total.

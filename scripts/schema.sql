@@ -651,6 +651,125 @@ CREATE TABLE IF NOT EXISTS sync_audit_logs (
   KEY sync_audit_logs_source_idx (department_group, status, captured_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Separate audit stream for the development-only XLSM sync planner.
+CREATE TABLE IF NOT EXISTS attendance_workbook_sync_audit_events (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  operation_id CHAR(36) NOT NULL,
+  event_key VARCHAR(64) NOT NULL,
+  department_group ENUM('NON_TEACHING','COLLEGE','BASIC_ED') NOT NULL,
+  actor_id CHAR(36) NULL,
+  source_version CHAR(64) NOT NULL,
+  payload_hash CHAR(64) NOT NULL,
+  event_hash CHAR(64) NOT NULL,
+  event_type ENUM('PREPARED','BLOCKED','CONFLICT','FAILED','APPLIED') NOT NULL,
+  rows_seen INT UNSIGNED NOT NULL DEFAULT 0,
+  changes_detected INT UNSIGNED NOT NULL DEFAULT 0,
+  details JSON NOT NULL,
+  message VARCHAR(500) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY attendance_workbook_sync_event_uq (operation_id, event_key),
+  KEY attendance_workbook_sync_group_idx (department_group, created_at),
+  KEY attendance_workbook_sync_actor_idx (actor_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS attendance_workbook_cycles (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  cycle_type ENUM('CALENDAR_YEAR','ACADEMIC_CYCLE') NOT NULL,
+  cycle_label VARCHAR(120) NOT NULL,
+  starts_on DATE NOT NULL,
+  ends_on DATE NOT NULL,
+  created_by CHAR(36) NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY attendance_workbook_cycle_label_uq (cycle_type, cycle_label),
+  KEY attendance_workbook_cycle_dates_idx (starts_on, ends_on),
+  CONSTRAINT attendance_workbook_cycle_actor_fk FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE RESTRICT,
+  CONSTRAINT attendance_workbook_cycle_dates_ck CHECK (ends_on >= starts_on)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS attendance_workbook_registry (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  cycle_id CHAR(36) NOT NULL,
+  department_group ENUM('NON_TEACHING','COLLEGE','BASIC_ED') NOT NULL,
+  created_by CHAR(36) NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY attendance_workbook_cycle_group_uq (cycle_id, department_group),
+  CONSTRAINT attendance_workbook_registry_cycle_fk FOREIGN KEY (cycle_id) REFERENCES attendance_workbook_cycles (id) ON DELETE RESTRICT,
+  CONSTRAINT attendance_workbook_registry_actor_fk FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS attendance_workbook_versions (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  workbook_id CHAR(36) NOT NULL,
+  version_number INT UNSIGNED NOT NULL,
+  original_filename VARCHAR(255) NOT NULL,
+  sha256 CHAR(64) NOT NULL,
+  byte_size BIGINT UNSIGNED NOT NULL,
+  created_by CHAR(36) NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY attendance_workbook_version_content_uq (workbook_id, sha256),
+  UNIQUE KEY attendance_workbook_version_number_uq (workbook_id, version_number),
+  CONSTRAINT attendance_workbook_version_registry_fk FOREIGN KEY (workbook_id) REFERENCES attendance_workbook_registry (id) ON DELETE RESTRICT,
+  CONSTRAINT attendance_workbook_version_actor_fk FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS attendance_workbook_connectors (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  workbook_id CHAR(36) NOT NULL,
+  token_hash CHAR(64) NOT NULL,
+  created_by CHAR(36) NOT NULL,
+  workstation_name VARCHAR(120) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  last_seen_at DATETIME(3) NULL,
+  revoked_at DATETIME(3) NULL,
+  UNIQUE KEY attendance_workbook_connector_token_uq (token_hash),
+  KEY attendance_workbook_connector_workbook_idx (workbook_id, revoked_at),
+  CONSTRAINT attendance_workbook_connector_registry_fk FOREIGN KEY (workbook_id) REFERENCES attendance_workbook_registry (id) ON DELETE RESTRICT,
+  CONSTRAINT attendance_workbook_connector_actor_fk FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS attendance_workbook_connector_operations (
+  operation_id CHAR(36) NOT NULL PRIMARY KEY,
+  connector_id CHAR(36) NOT NULL,
+  request_hash CHAR(64) NOT NULL,
+  version_id CHAR(36) NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  KEY attendance_workbook_connector_operation_version_idx (version_id),
+  CONSTRAINT attendance_workbook_connector_operation_token_fk FOREIGN KEY (connector_id) REFERENCES attendance_workbook_connectors (id) ON DELETE RESTRICT,
+  CONSTRAINT attendance_workbook_connector_operation_version_fk FOREIGN KEY (version_id) REFERENCES attendance_workbook_versions (id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS attendance_workbook_launch_tokens (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  token_hash CHAR(64) NOT NULL,
+  workbook_id CHAR(36) NOT NULL,
+  user_id CHAR(36) NOT NULL,
+  origin VARCHAR(255) NOT NULL,
+  expires_at DATETIME(3) NOT NULL,
+  consumed_at DATETIME(3) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY attendance_workbook_launch_token_uq (token_hash),
+  KEY attendance_workbook_launch_workbook_idx (workbook_id, expires_at),
+  CONSTRAINT attendance_workbook_launch_workbook_fk FOREIGN KEY (workbook_id) REFERENCES attendance_workbook_registry (id) ON DELETE RESTRICT,
+  CONSTRAINT attendance_workbook_launch_user_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS attendance_workbook_leases (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  workbook_id CHAR(36) NOT NULL,
+  connector_id CHAR(36) NOT NULL,
+  user_id CHAR(36) NOT NULL,
+  workstation_name VARCHAR(120) NOT NULL,
+  acquired_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  renewed_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  expires_at DATETIME(3) NOT NULL,
+  released_at DATETIME(3) NULL,
+  KEY attendance_workbook_lease_active_idx (workbook_id, released_at, expires_at),
+  KEY attendance_workbook_lease_connector_idx (connector_id, released_at),
+  CONSTRAINT attendance_workbook_lease_workbook_fk FOREIGN KEY (workbook_id) REFERENCES attendance_workbook_registry (id) ON DELETE RESTRICT,
+  CONSTRAINT attendance_workbook_lease_connector_fk FOREIGN KEY (connector_id) REFERENCES attendance_workbook_connectors (id) ON DELETE RESTRICT,
+  CONSTRAINT attendance_workbook_lease_user_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Session scope is per system. Identity remains linked to the existing users table.
 CREATE TABLE IF NOT EXISTS attendance_sessions (
   id CHAR(36) NOT NULL PRIMARY KEY,
@@ -733,4 +852,45 @@ CREATE TABLE IF NOT EXISTS leave_email_outbox (
  attempts INT NOT NULL DEFAULT 0,
  last_error VARCHAR(500) NULL,
  FOREIGN KEY(request_id) REFERENCES leave_requests(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS attendance_excel_devices (
+  id CHAR(36) PRIMARY KEY,
+  name VARCHAR(120) NOT NULL,
+  credential_hash CHAR(64) NOT NULL UNIQUE,
+  previous_hash CHAR(64) NULL,
+  renewed_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  expires_at DATETIME(3) NOT NULL,
+  last_seen_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  revoked_at DATETIME(3) NULL,
+  enrolled_by CHAR(36) NOT NULL,
+  FOREIGN KEY (enrolled_by) REFERENCES users(id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS attendance_excel_tickets (
+  id CHAR(36) PRIMARY KEY,
+  token_hash CHAR(64) NOT NULL UNIQUE,
+  user_id CHAR(36) NOT NULL,
+  website_session_hash CHAR(64) NOT NULL,
+  origin VARCHAR(255) NOT NULL,
+  workbook_id CHAR(36) NULL,
+  device_id CHAR(36) NULL,
+  expires_at DATETIME(3) NOT NULL,
+  consumed_at DATETIME(3) NULL,
+  KEY attendance_excel_tickets_expiry_idx (expires_at),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT,
+  FOREIGN KEY (workbook_id) REFERENCES attendance_workbook_registry(id) ON DELETE RESTRICT,
+  FOREIGN KEY (device_id) REFERENCES attendance_excel_devices(id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS attendance_excel_sessions (
+  connector_id CHAR(36) PRIMARY KEY,
+  token_hash CHAR(64) NOT NULL UNIQUE,
+  device_id CHAR(36) NOT NULL,
+  website_session_hash CHAR(64) NOT NULL,
+  expires_at DATETIME(3) NOT NULL,
+  absolute_expiry DATETIME(3) NOT NULL,
+  KEY attendance_excel_sessions_device_idx (device_id, expires_at),
+  FOREIGN KEY (connector_id) REFERENCES attendance_workbook_connectors(id) ON DELETE RESTRICT,
+  FOREIGN KEY (device_id) REFERENCES attendance_excel_devices(id) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

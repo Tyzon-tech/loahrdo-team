@@ -62,7 +62,7 @@ flowchart TD
     A3["Admin / transport staff"] -->|"configuration, accounts, dispatch"| A
     S["Google Sheets"] -->|"attendance records"| A
     A -->|"persisted records"| DB["MySQL"]
-    A -->|" tickets, receipts, documents"| MAIL["Gmail"]
+    A -->|"account-access codes"| MAIL["Gmail"]
     A -->|"verification token"| V["Public ticket verification"]
     A -->|"notifications"| E
     A -->|"notifications"| A2
@@ -75,6 +75,7 @@ flowchart TD
     U["User"] --> P1["P1: Authenticate"]
     P1 --> DS1[("users / hrdo_users")]
     P1 --> DS2[("sessions / hrdo_sessions / permission_sessions")]
+    P1 --> MAIL["Gmail"]
 
     U --> P2["P2: Vehicle requests"]
     P2 --> DS3[("requests")]
@@ -84,20 +85,17 @@ flowchart TD
     P2 --> DS7[("dispatch_records")]
     P2 --> DS8[("vehicles")]
     P2 --> DS9[("notifications")]
-    P2 --> MAIL["Gmail"]
     P2 --> QR["QR verification token"]
 
     U --> P3["P3: Permission slips"]
     P3 --> DS10[("permission_slips")]
     P3 --> DS11[("permission_slip_signatories")]
     P3 --> DS12[("permission_history")]
-    P3 --> MAIL
 
     U --> P4["P4: COE processing"]
     P4 --> DS13[("hrdo_coe_requests")]
     P4 --> DS14[("hrdo_coe_documents")]
     P4 --> DS15[("hrdo_coe_history")]
-    P4 --> MAIL
 
     U --> P5["P5: Attendance sync"]
     S["Google Sheets"] --> P5
@@ -126,7 +124,6 @@ sequenceDiagram
     participant TS as Transport Staff
     participant G as Guard
     participant DR as Driver
-    participant M as Gmail
 
     R->>S: Submit request (CREATE)
     S->>T: Notification: pending review
@@ -142,8 +139,7 @@ sequenceDiagram
         P->>S: Approve or return
     end
     P->>S: Final approve
-    S->>M: Email approved requester + transport staff
-    M-->>R: Receive trip ticket link
+    S->>R: Notification: approved; ticket in portal
     TS->>S: Record dispatch info
     G->>S: Record time out / time in
     DR->>S: Record odometer and driver report
@@ -194,14 +190,13 @@ flowchart TD
     Submit --> Queue["Pending signatory queue"]
     Queue --> Decision{"Signatory decision"}
     Decision -->|Approve| Receipt["Generate and archive receipt PNG"]
-    Receipt --> Email["Email receipt to employee"]
     Decision -->|Reject| Reject["Save rejection with reason"]
     Reject --> History["Update permission_history"]
-    Email --> History
+    Receipt --> History
     History --> End(["Request complete"])
 ```
 
-Permission Slip roles: `employee` and `director`. Accounts assigned in `permission_slip_signatories` receive the `director` role and can approve or reject. Only Super Admins manage signatories. Module admins and Super Admins can view the queue read-only without approval power. Reason length is 5 to 500 characters. Receipts are generated as PNGs, archived in `receipt_image`, and emailed to the employee in Philippine 12-hour notation.
+Permission Slip roles: `employee` and `director`. Accounts assigned in `permission_slip_signatories` receive the `director` role and can approve or reject. Only Super Admins manage signatories. Module admins and Super Admins can view the queue read-only without approval power. Reason length is 5 to 500 characters. Receipts are generated as PNGs, archived in `receipt_image`, and available to the employee in the portal in Philippine 12-hour notation.
 
 ## Certificate of Employment workflow
 
@@ -212,29 +207,25 @@ sequenceDiagram
     participant E as Employee or external requester
     participant S as HRDO server
     participant H as HRDO staff
-    participant M as Gmail
 
     E->>S: Submit COE request
     S->>H: Add to queue (status: pending)
     H->>S: View request (status: under_review)
     H->>S: Verify or request correction
     alt Correction needed
-        S->>M: Send correction request email
-        M-->>E: Receive instructions
+        S->>E: Status: correction requested
         E->>S: Resubmit corrected details
         S->>H: Return to queue
     else Verified
         H->>S: Start processing (status: processing)
         H->>S: Prepare or upload document
-        S->>M: Send template for review
-        M-->>E: Receive filled template
-        E->>S: Approve template or request fix
+        S->>E: Status: final COE available in portal
+        E->>S: Review document or request fix
     end
     H->>S: Mark ready for pickup
-    S->>M: Notify employee
     alt Employee collects document
         H->>S: Record release with receiver name
-        S->>M: Confirm release
+        S->>E: Status: released
     end
 ```
 

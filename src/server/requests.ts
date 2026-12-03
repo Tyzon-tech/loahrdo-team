@@ -55,7 +55,6 @@ import { all, getPool, likePattern, run, withTransaction } from "./db";
 import { AppError, isDuplicateKey, isMissingTableError, parseInput } from "@/lib/errors";
 import { serverEnv } from "./env";
 import { createTicketVerificationToken, ticketDataDigest } from "@/lib/ticket-verification";
-import { sendTripTicketEmail, sendWorkflowEmails, type EmailRecipientResult } from "./gmail";
 import {
   loadApproverNames,
   loadApproverUserIds,
@@ -149,7 +148,7 @@ async function insertNotifications(conn: PoolConnection, emails: EmailMessage[])
     email.body,
     email.ctaLabel,
     toDbTimestamp(email.at),
-    "pending",
+    null,
     null,
   ]);
   await run(
@@ -159,32 +158,6 @@ async function insertNotifications(conn: PoolConnection, emails: EmailMessage[])
     values,
     conn,
   );
-}
-
-async function recordEmailDelivery(results: EmailRecipientResult[] | undefined) {
-  if (!results?.length) return;
-  try {
-    for (const result of results) {
-      await run(
-        `UPDATE notifications
-         SET email_status = ?, email_error = ?
-         WHERE id = ?`,
-        [result.sent ? "sent" : "failed", result.message ?? null, result.notificationId],
-      );
-    }
-  } catch (error) {
-    console.error(
-      `[email] Delivery status could not be saved: ${
-        error instanceof Error ? error.message : "unknown"
-      }`,
-    );
-  }
-}
-
-async function deliverWorkflowEmails(messages: EmailMessage[], request: VehicleRequest) {
-  const result = await sendWorkflowEmails(messages, request);
-  await recordEmailDelivery(result.recipientResults);
-  return result;
 }
 
 async function notifyAssistant(
@@ -485,7 +458,6 @@ export function getPrintableRequestDetail(id: unknown): Promise<RequestDetail | 
 export async function submitRequest(input: unknown): Promise<{
   id: string;
   number: string;
-  workflowEmail?: Awaited<ReturnType<typeof sendWorkflowEmails>>;
 }> {
   const viewer = await requireTransportViewer();
   if (viewer.role !== "requisitioner") {
@@ -552,14 +524,9 @@ export async function submitRequest(input: unknown): Promise<{
     return {
       id: request.id,
       number: request.number,
-      request,
-      emails: notifications,
     };
   });
-  const workflowEmail = result.emails.length
-    ? await deliverWorkflowEmails(result.emails, result.request)
-    : undefined;
-  return { id: result.id, number: result.number, ...(workflowEmail ? { workflowEmail } : {}) };
+  return { id: result.id, number: result.number };
 }
 
 async function lockAndLoad(conn: PoolConnection, id: string) {
@@ -574,9 +541,7 @@ async function lockAndLoad(conn: PoolConnection, id: string) {
   return request;
 }
 
-export async function approveRequest(
-  input: unknown,
-): Promise<{ status: Status; workflowEmail?: Awaited<ReturnType<typeof sendWorkflowEmails>> }> {
+export async function approveRequest(input: unknown): Promise<{ status: Status }> {
   const viewer = await requireTransportViewer();
   const data = parseInput(approveSchema, input);
   signatureBytes(data.signature.image);
@@ -707,20 +672,12 @@ export async function approveRequest(
 
     return {
       status: updated.status,
-      request: updated,
-      emails,
     };
   });
-  const approvalMessages = result.emails.filter((message) => message.kind !== "approved_requester");
-  const workflowEmail = approvalMessages.length
-    ? await deliverWorkflowEmails(approvalMessages, result.request)
-    : undefined;
-  return { status: result.status, ...(workflowEmail ? { workflowEmail } : {}) };
+  return { status: result.status };
 }
 
-export async function rejectRequest(
-  input: unknown,
-): Promise<{ status: Status; workflowEmail?: Awaited<ReturnType<typeof sendWorkflowEmails>> }> {
+export async function rejectRequest(input: unknown): Promise<{ status: Status }> {
   const viewer = await requireTransportViewer();
   const data = parseInput(rejectSchema, input);
 
@@ -794,19 +751,12 @@ export async function rejectRequest(
 
     return {
       status: updated.status,
-      request: updated,
-      emails: notifications,
     };
   });
-  const workflowEmail = result.emails.length
-    ? await deliverWorkflowEmails(result.emails, result.request)
-    : undefined;
-  return { status: result.status, ...(workflowEmail ? { workflowEmail } : {}) };
+  return { status: result.status };
 }
 
-export async function resubmitRequest(
-  input: unknown,
-): Promise<{ id: string; workflowEmail?: Awaited<ReturnType<typeof sendWorkflowEmails>> }> {
+export async function resubmitRequest(input: unknown): Promise<{ id: string }> {
   const viewer = await requireTransportViewer();
   const data = parseInput(resubmitSchema, input);
   assertFutureDate(data.input);
@@ -867,14 +817,9 @@ export async function resubmitRequest(
 
     return {
       id: updated.id,
-      request: updated,
-      emails,
     };
   });
-  const workflowEmail = result.emails.length
-    ? await deliverWorkflowEmails(result.emails, result.request)
-    : undefined;
-  return { id: result.id, ...(workflowEmail ? { workflowEmail } : {}) };
+  return { id: result.id };
 }
 
 export async function updatePendingRequest(input: unknown): Promise<{ id: string }> {
@@ -936,7 +881,6 @@ export async function updatePendingRequest(input: unknown): Promise<{ id: string
 
 export async function sendTripTicket(input: unknown): Promise<{
   alreadySent: boolean;
-  emailDelivery: Awaited<ReturnType<typeof sendTripTicketEmail>>;
 }> {
   const viewer = await requireTransportViewer();
   if (!canViewAllRequests(viewer.role, viewer.isSuperAdmin)) {
@@ -990,7 +934,7 @@ export async function sendTripTicket(input: unknown): Promise<{
       alreadySent = attachments.length > 0;
       await run(
         `UPDATE notifications
-         SET body = ?, read_at = IF(?, read_at, NULL), email_status = 'pending', email_error = NULL
+         SET body = ?, read_at = IF(?, read_at, NULL), email_status = NULL, email_error = NULL
          WHERE id = ?`,
         [
           `The official trip ticket for ${request.number} is attached. It was prepared by ${viewer.name}.`,
@@ -1022,15 +966,9 @@ export async function sendTripTicket(input: unknown): Promise<{
       [request.id],
       conn,
     );
-    return { alreadySent, request, ticketImage: bytes, ticketEmail };
+    return { alreadySent };
   });
-  const emailDelivery = await sendTripTicketEmail(
-    result.ticketEmail,
-    result.request,
-    result.ticketImage,
-  );
-  await recordEmailDelivery(emailDelivery.recipientResults);
-  return { alreadySent: result.alreadySent, emailDelivery };
+  return result;
 }
 
 export async function listVehicles(): Promise<{

@@ -47,6 +47,7 @@ export async function listDirectorAttendance(input: unknown) {
     ),
     all<RowDataPacket[]>(
       `SELECT p.department_group AS staff_group, COUNT(*) AS employee_count,
+      SUM(p.leaves_this_month) AS leaves_this_month,
       SUM(p.leaves_this_year) AS leaves_this_year, SUM(p.remaining_el) AS rem_el,
       SUM(p.remaining_sl) AS rem_sl, SUM(p.remaining_vl) AS rem_vl,
       SUM((SELECT COUNT(*) FROM attendance_leave_incidents i WHERE i.profile_id = p.id

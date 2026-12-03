@@ -9,7 +9,7 @@ import {
   FileText,
   Info,
   Layers,
-  Mail,
+  Download,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -353,13 +353,12 @@ function CoeRequestPage() {
               Your request has been submitted to the Human Resources Development Office.
             </p>
             <p className="coe-success-message">
-              Please allow <strong>3 working days</strong> for processing. We will email you at{" "}
-              <strong>{submissionSummary.email}</strong> when there is an update or if we need more
-              information.
+              Please allow <strong>3 working days</strong> for processing. Check your COE requests
+              in the portal for updates, corrections, and the final document.
             </p>
             {submissionSummary.copyType !== "soft" && (
               <p className="coe-success-message">
-                You will receive an email when your hardcopy is ready for pickup at{" "}
+                Check the portal to see when your hardcopy is ready for pickup at{" "}
                 <strong>HUMAN RESOURCE DEVELOPMENT OFFICE.</strong>
               </p>
             )}
@@ -602,8 +601,8 @@ function CoeRequestPage() {
                     {
                       value: "soft",
                       label: "Softcopy",
-                      description: "Send PDF via email",
-                      icon: Mail,
+                      description: "Download from the portal",
+                      icon: Download,
                     },
                     {
                       value: "both",

@@ -30,11 +30,6 @@ export function PublicShell({
               alt="Human Resources Development Office"
               className="hidden h-9 w-9 object-contain sm:block"
             />
-            <img
-              src="/loa-logo.png"
-              alt="Lyceum of Alabang seal"
-              className="hidden h-10 w-10 object-contain sm:block"
-            />
           </div>
           <nav
             className="flex shrink-0 items-center gap-0.5 text-sm font-semibold sm:gap-1"

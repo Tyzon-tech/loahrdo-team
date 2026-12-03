@@ -13,7 +13,6 @@ export type RetainedSession = {
   token: string | undefined;
 };
 
-/** Password changes keep only the session that performed the change. Resets keep none. */
 export async function revokeAccountSessions(email: string, db: Db, keep?: RetainedSession) {
   for (const table of SESSION_TABLES) {
     const accounts = table === "hrdo_sessions" ? "hrdo_users" : "users";

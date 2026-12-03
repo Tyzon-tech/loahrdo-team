@@ -10,12 +10,7 @@ import { SignaturePad, type SignatureValue } from "@/components/app/SignaturePad
 import { ButtonLoading, LoadingScreen } from "@/components/app/LoadingPanel";
 import { PageHeader } from "@/components/app/PageHeader";
 import { LeaveFormReceipt, LeaveNotes } from "@/components/attendance/LeaveFormReceipt";
-import {
-  LEAVE_TYPES,
-  LEAVE_STATUS,
-  leaveRequestBounds,
-  type LeaveRequest,
-} from "@/lib/leaves";
+import { LEAVE_TYPES, LEAVE_STATUS, leaveRequestBounds, type LeaveRequest } from "@/lib/leaves";
 import { attendanceAdminAllowed } from "@/lib/attendance-access";
 import { fmtDate } from "@/lib/format";
 import { unwrap } from "@/lib/api";
@@ -24,7 +19,6 @@ import {
   getLeaveFn,
   createLeaveFn,
   decideLeaveFn,
-  retryLeaveDeliveryFn,
   leaveReportingLinesFn,
   saveLeaveReportingLineFn,
 } from "@/server-functions";
@@ -255,20 +249,11 @@ function LeaveApplications() {
         <Button onClick={() => void result.refetch()}>Try again</Button>
       </div>
     );
-  const {
-    user,
-    requests,
-    profile,
-    pendingEmails,
-    requiresPresident,
-    reviewerName,
-    workdayCalendarAvailable,
-  } = result.data;
+  const { user, requests, profile, requiresPresident, reviewerName, workdayCalendarAvailable } =
+    result.data;
   const admin = attendanceAdminAllowed(user);
   const request = selected ? detail.data : undefined;
-  const requestBounds = profile
-    ? leaveRequestBounds(profile.cycleStart, profile.cycleEnd)
-    : null;
+  const requestBounds = profile ? leaveRequestBounds(profile.cycleStart, profile.cycleEnd) : null;
 
   if (success) {
     return (
@@ -281,9 +266,16 @@ function LeaveApplications() {
         >
           <div className="coe-success-logos" aria-label="Lyceum of Alabang and HRDO">
             <img src="/loa-logo.png" alt="Lyceum of Alabang seal" width={72} height={72} />
-            <img src="/HRDO%20LOGO.png" alt="Human Resources Development Office logo" width={72} height={72} />
+            <img
+              src="/HRDO%20LOGO.png"
+              alt="Human Resources Development Office logo"
+              width={72}
+              height={72}
+            />
           </div>
-          <div className="coe-success-icon" aria-hidden="true"><Check /></div>
+          <div className="coe-success-icon" aria-hidden="true">
+            <Check />
+          </div>
           <h1 id="leave-success-title">{success.title}</h1>
           <p className="coe-success-lead">{success.lead}</p>
           <p className="coe-success-message">{success.message}</p>
@@ -291,7 +283,12 @@ function LeaveApplications() {
             Leave reference: <strong>{success.reference}</strong>
           </p>
           <div className="coe-success-actions">
-            <Button onClick={() => { setSuccess(null); setSelected(success.reference); }}>
+            <Button
+              onClick={() => {
+                setSuccess(null);
+                setSelected(success.reference);
+              }}
+            >
               View leave application
             </Button>
             <Button
@@ -382,21 +379,6 @@ function LeaveApplications() {
           save={(data) => act(() => unwrap(saveLeaveReportingLineFn({ data })))}
         />
       )}
-      {pendingEmails > 0 && (
-        <div className="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm">
-          <p>{pendingEmails} email notification(s) awaiting delivery.</p>
-          {admin && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={() => void act(() => unwrap(retryLeaveDeliveryFn()))}
-            >
-              {busy ? <ButtonLoading label="Retrying" /> : "Retry email delivery"}
-            </Button>
-          )}
-        </div>
-      )}
       {creating ? (
         <NewLeave
           name={profile!.name}
@@ -415,7 +397,7 @@ function LeaveApplications() {
               setSuccess({
                 title: "Leave Application Submitted",
                 lead: "Your leave application has been sent for review.",
-                message: `${reviewerName} and HRDO have been notified as required. We will email you when the application is approved or rejected.`,
+                message: `${reviewerName} and HRDO can review the application in the portal. Check here for the decision.`,
                 reference: result.id,
               });
             })
@@ -868,7 +850,13 @@ function Decision({
               })
             }
           >
-            {busy ? <ButtonLoading label="Saving" /> : hr ? "Receive & approve leave" : "Sign & forward to HR"}
+            {busy ? (
+              <ButtonLoading label="Saving" />
+            ) : hr ? (
+              "Receive & approve leave"
+            ) : (
+              "Sign & forward to HR"
+            )}
           </Button>
           <Button
             variant="destructive"

@@ -44,8 +44,10 @@ import { Route as HrdoProfileRouteImport } from './routes/hrdo/profile'
 import { Route as HrdoRequestsRouteImport } from './routes/hrdo/requests'
 import { Route as LeavesIndexRouteImport } from './routes/leaves.index'
 import { Route as LeavesAccountRouteImport } from './routes/leaves.account'
+import { Route as LeavesAttendanceTrackerRouteImport } from './routes/leaves.attendance-tracker'
 import { Route as LeavesLoginRouteImport } from './routes/leaves.login'
 import { Route as LeavesRequestsRouteImport } from './routes/leaves.requests'
+import { Route as LeavesWorkbookSettingsRouteImport } from './routes/leaves.workbook-settings'
 import { Route as PermissionSlipsIndexRouteImport } from './routes/permission-slips.index'
 import { Route as PermissionSlipsIdRouteImport } from './routes/permission-slips.$id'
 import { Route as PermissionSlipsLoginRouteImport } from './routes/permission-slips.login'
@@ -57,6 +59,10 @@ import { Route as AuthenticatedRequestsIndexRouteImport } from './routes/_authen
 import { Route as AuthenticatedRequestsIdRouteImport } from './routes/_authenticated/requests.$id'
 import { Route as AuthenticatedRequestsNewRouteImport } from './routes/_authenticated/requests.new'
 import { Route as AuthenticatedReviseIdRouteImport } from './routes/_authenticated/revise.$id'
+import { Route as ApiAttendanceExcelDeviceRouteImport } from './routes/api.attendance.excel-device'
+import { Route as ApiAttendanceWorkbookConnectorRouteImport } from './routes/api.attendance.workbook-connector'
+import { Route as ApiAttendanceWorkbookLaunchRouteImport } from './routes/api.attendance.workbook-launch'
+import { Route as ApiAttendanceWorkbookLeaseRouteImport } from './routes/api.attendance.workbook-lease'
 import { Route as ApiAuthGoogleRouteImport } from './routes/api.auth.google'
 import { Route as ApiGmailCallbackRouteImport } from './routes/api.gmail.callback'
 import { Route as ApiGmailConnectRouteImport } from './routes/api.gmail.connect'
@@ -245,6 +251,11 @@ const LeavesAccountRoute = LeavesAccountRouteImport.update({
   path: '/account',
   getParentRoute: () => LeavesRoute,
 } as any)
+const LeavesAttendanceTrackerRoute = LeavesAttendanceTrackerRouteImport.update({
+  id: '/attendance-tracker',
+  path: '/attendance-tracker',
+  getParentRoute: () => LeavesRoute,
+} as any)
 const LeavesLoginRoute = LeavesLoginRouteImport.update({
   id: '/login',
   path: '/login',
@@ -253,6 +264,11 @@ const LeavesLoginRoute = LeavesLoginRouteImport.update({
 const LeavesRequestsRoute = LeavesRequestsRouteImport.update({
   id: '/requests',
   path: '/requests',
+  getParentRoute: () => LeavesRoute,
+} as any)
+const LeavesWorkbookSettingsRoute = LeavesWorkbookSettingsRouteImport.update({
+  id: '/workbook-settings',
+  path: '/workbook-settings',
   getParentRoute: () => LeavesRoute,
 } as any)
 const PermissionSlipsIndexRoute = PermissionSlipsIndexRouteImport.update({
@@ -312,6 +328,30 @@ const AuthenticatedReviseIdRoute = AuthenticatedReviseIdRouteImport.update({
   path: '/revise/$id',
   getParentRoute: () => AuthenticatedRoute,
 } as any)
+const ApiAttendanceExcelDeviceRoute =
+  ApiAttendanceExcelDeviceRouteImport.update({
+    id: '/api/attendance/excel-device',
+    path: '/api/attendance/excel-device',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiAttendanceWorkbookConnectorRoute =
+  ApiAttendanceWorkbookConnectorRouteImport.update({
+    id: '/api/attendance/workbook-connector',
+    path: '/api/attendance/workbook-connector',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiAttendanceWorkbookLaunchRoute =
+  ApiAttendanceWorkbookLaunchRouteImport.update({
+    id: '/api/attendance/workbook-launch',
+    path: '/api/attendance/workbook-launch',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiAttendanceWorkbookLeaseRoute =
+  ApiAttendanceWorkbookLeaseRouteImport.update({
+    id: '/api/attendance/workbook-lease',
+    path: '/api/attendance/workbook-lease',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiAuthGoogleRoute = ApiAuthGoogleRouteImport.update({
   id: '/api/auth/google',
   path: '/api/auth/google',
@@ -392,8 +432,10 @@ export interface FileRoutesByFullPath {
   '/hrdo/profile': typeof HrdoProfileRoute
   '/hrdo/requests': typeof HrdoRequestsRoute
   '/leaves/account': typeof LeavesAccountRoute
+  '/leaves/attendance-tracker': typeof LeavesAttendanceTrackerRoute
   '/leaves/login': typeof LeavesLoginRoute
   '/leaves/requests': typeof LeavesRequestsRoute
+  '/leaves/workbook-settings': typeof LeavesWorkbookSettingsRoute
   '/permission-slips/$id': typeof PermissionSlipsIdRoute
   '/permission-slips/login': typeof PermissionSlipsLoginRoute
   '/permission-slips/profile': typeof PermissionSlipsProfileRoute
@@ -405,6 +447,10 @@ export interface FileRoutesByFullPath {
   '/requests/$id': typeof AuthenticatedRequestsIdRoute
   '/requests/new': typeof AuthenticatedRequestsNewRoute
   '/revise/$id': typeof AuthenticatedReviseIdRoute
+  '/api/attendance/excel-device': typeof ApiAttendanceExcelDeviceRoute
+  '/api/attendance/workbook-connector': typeof ApiAttendanceWorkbookConnectorRoute
+  '/api/attendance/workbook-launch': typeof ApiAttendanceWorkbookLaunchRoute
+  '/api/attendance/workbook-lease': typeof ApiAttendanceWorkbookLeaseRoute
   '/api/auth/google': typeof ApiAuthGoogleRouteWithChildren
   '/api/gmail/callback': typeof ApiGmailCallbackRoute
   '/api/gmail/connect': typeof ApiGmailConnectRoute
@@ -448,8 +494,10 @@ export interface FileRoutesByTo {
   '/hrdo/profile': typeof HrdoProfileRoute
   '/hrdo/requests': typeof HrdoRequestsRoute
   '/leaves/account': typeof LeavesAccountRoute
+  '/leaves/attendance-tracker': typeof LeavesAttendanceTrackerRoute
   '/leaves/login': typeof LeavesLoginRoute
   '/leaves/requests': typeof LeavesRequestsRoute
+  '/leaves/workbook-settings': typeof LeavesWorkbookSettingsRoute
   '/permission-slips/$id': typeof PermissionSlipsIdRoute
   '/permission-slips/login': typeof PermissionSlipsLoginRoute
   '/permission-slips/profile': typeof PermissionSlipsProfileRoute
@@ -461,6 +509,10 @@ export interface FileRoutesByTo {
   '/requests/$id': typeof AuthenticatedRequestsIdRoute
   '/requests/new': typeof AuthenticatedRequestsNewRoute
   '/revise/$id': typeof AuthenticatedReviseIdRoute
+  '/api/attendance/excel-device': typeof ApiAttendanceExcelDeviceRoute
+  '/api/attendance/workbook-connector': typeof ApiAttendanceWorkbookConnectorRoute
+  '/api/attendance/workbook-launch': typeof ApiAttendanceWorkbookLaunchRoute
+  '/api/attendance/workbook-lease': typeof ApiAttendanceWorkbookLeaseRoute
   '/api/auth/google': typeof ApiAuthGoogleRouteWithChildren
   '/api/gmail/callback': typeof ApiGmailCallbackRoute
   '/api/gmail/connect': typeof ApiGmailConnectRoute
@@ -508,8 +560,10 @@ export interface FileRoutesById {
   '/hrdo/profile': typeof HrdoProfileRoute
   '/hrdo/requests': typeof HrdoRequestsRoute
   '/leaves/account': typeof LeavesAccountRoute
+  '/leaves/attendance-tracker': typeof LeavesAttendanceTrackerRoute
   '/leaves/login': typeof LeavesLoginRoute
   '/leaves/requests': typeof LeavesRequestsRoute
+  '/leaves/workbook-settings': typeof LeavesWorkbookSettingsRoute
   '/permission-slips/$id': typeof PermissionSlipsIdRoute
   '/permission-slips/login': typeof PermissionSlipsLoginRoute
   '/permission-slips/profile': typeof PermissionSlipsProfileRoute
@@ -521,6 +575,10 @@ export interface FileRoutesById {
   '/_authenticated/requests/$id': typeof AuthenticatedRequestsIdRoute
   '/_authenticated/requests/new': typeof AuthenticatedRequestsNewRoute
   '/_authenticated/revise/$id': typeof AuthenticatedReviseIdRoute
+  '/api/attendance/excel-device': typeof ApiAttendanceExcelDeviceRoute
+  '/api/attendance/workbook-connector': typeof ApiAttendanceWorkbookConnectorRoute
+  '/api/attendance/workbook-launch': typeof ApiAttendanceWorkbookLaunchRoute
+  '/api/attendance/workbook-lease': typeof ApiAttendanceWorkbookLeaseRoute
   '/api/auth/google': typeof ApiAuthGoogleRouteWithChildren
   '/api/gmail/callback': typeof ApiGmailCallbackRoute
   '/api/gmail/connect': typeof ApiGmailConnectRoute
@@ -568,8 +626,10 @@ export interface FileRouteTypes {
     | '/hrdo/profile'
     | '/hrdo/requests'
     | '/leaves/account'
+    | '/leaves/attendance-tracker'
     | '/leaves/login'
     | '/leaves/requests'
+    | '/leaves/workbook-settings'
     | '/permission-slips/$id'
     | '/permission-slips/login'
     | '/permission-slips/profile'
@@ -581,6 +641,10 @@ export interface FileRouteTypes {
     | '/requests/$id'
     | '/requests/new'
     | '/revise/$id'
+    | '/api/attendance/excel-device'
+    | '/api/attendance/workbook-connector'
+    | '/api/attendance/workbook-launch'
+    | '/api/attendance/workbook-lease'
     | '/api/auth/google'
     | '/api/gmail/callback'
     | '/api/gmail/connect'
@@ -624,8 +688,10 @@ export interface FileRouteTypes {
     | '/hrdo/profile'
     | '/hrdo/requests'
     | '/leaves/account'
+    | '/leaves/attendance-tracker'
     | '/leaves/login'
     | '/leaves/requests'
+    | '/leaves/workbook-settings'
     | '/permission-slips/$id'
     | '/permission-slips/login'
     | '/permission-slips/profile'
@@ -637,6 +703,10 @@ export interface FileRouteTypes {
     | '/requests/$id'
     | '/requests/new'
     | '/revise/$id'
+    | '/api/attendance/excel-device'
+    | '/api/attendance/workbook-connector'
+    | '/api/attendance/workbook-launch'
+    | '/api/attendance/workbook-lease'
     | '/api/auth/google'
     | '/api/gmail/callback'
     | '/api/gmail/connect'
@@ -683,8 +753,10 @@ export interface FileRouteTypes {
     | '/hrdo/profile'
     | '/hrdo/requests'
     | '/leaves/account'
+    | '/leaves/attendance-tracker'
     | '/leaves/login'
     | '/leaves/requests'
+    | '/leaves/workbook-settings'
     | '/permission-slips/$id'
     | '/permission-slips/login'
     | '/permission-slips/profile'
@@ -696,6 +768,10 @@ export interface FileRouteTypes {
     | '/_authenticated/requests/$id'
     | '/_authenticated/requests/new'
     | '/_authenticated/revise/$id'
+    | '/api/attendance/excel-device'
+    | '/api/attendance/workbook-connector'
+    | '/api/attendance/workbook-launch'
+    | '/api/attendance/workbook-lease'
     | '/api/auth/google'
     | '/api/gmail/callback'
     | '/api/gmail/connect'
@@ -725,6 +801,10 @@ export interface RootRouteChildren {
   DirectorLateAbsencesRoute: typeof DirectorLateAbsencesRoute
   ServiceSlugRoute: typeof ServiceSlugRoute
   VerifyTicketTokenRoute: typeof VerifyTicketTokenRoute
+  ApiAttendanceExcelDeviceRoute: typeof ApiAttendanceExcelDeviceRoute
+  ApiAttendanceWorkbookConnectorRoute: typeof ApiAttendanceWorkbookConnectorRoute
+  ApiAttendanceWorkbookLaunchRoute: typeof ApiAttendanceWorkbookLaunchRoute
+  ApiAttendanceWorkbookLeaseRoute: typeof ApiAttendanceWorkbookLeaseRoute
   ApiAuthGoogleRoute: typeof ApiAuthGoogleRouteWithChildren
   ApiGmailCallbackRoute: typeof ApiGmailCallbackRoute
   ApiGmailConnectRoute: typeof ApiGmailConnectRoute
@@ -981,6 +1061,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LeavesAccountRouteImport
       parentRoute: typeof LeavesRoute
     }
+    '/leaves/attendance-tracker': {
+      id: '/leaves/attendance-tracker'
+      path: '/attendance-tracker'
+      fullPath: '/leaves/attendance-tracker'
+      preLoaderRoute: typeof LeavesAttendanceTrackerRouteImport
+      parentRoute: typeof LeavesRoute
+    }
     '/leaves/login': {
       id: '/leaves/login'
       path: '/login'
@@ -993,6 +1080,13 @@ declare module '@tanstack/react-router' {
       path: '/requests'
       fullPath: '/leaves/requests'
       preLoaderRoute: typeof LeavesRequestsRouteImport
+      parentRoute: typeof LeavesRoute
+    }
+    '/leaves/workbook-settings': {
+      id: '/leaves/workbook-settings'
+      path: '/workbook-settings'
+      fullPath: '/leaves/workbook-settings'
+      preLoaderRoute: typeof LeavesWorkbookSettingsRouteImport
       parentRoute: typeof LeavesRoute
     }
     '/permission-slips/': {
@@ -1071,6 +1165,34 @@ declare module '@tanstack/react-router' {
       fullPath: '/revise/$id'
       preLoaderRoute: typeof AuthenticatedReviseIdRouteImport
       parentRoute: typeof AuthenticatedRoute
+    }
+    '/api/attendance/excel-device': {
+      id: '/api/attendance/excel-device'
+      path: '/api/attendance/excel-device'
+      fullPath: '/api/attendance/excel-device'
+      preLoaderRoute: typeof ApiAttendanceExcelDeviceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/attendance/workbook-connector': {
+      id: '/api/attendance/workbook-connector'
+      path: '/api/attendance/workbook-connector'
+      fullPath: '/api/attendance/workbook-connector'
+      preLoaderRoute: typeof ApiAttendanceWorkbookConnectorRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/attendance/workbook-launch': {
+      id: '/api/attendance/workbook-launch'
+      path: '/api/attendance/workbook-launch'
+      fullPath: '/api/attendance/workbook-launch'
+      preLoaderRoute: typeof ApiAttendanceWorkbookLaunchRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/attendance/workbook-lease': {
+      id: '/api/attendance/workbook-lease'
+      path: '/api/attendance/workbook-lease'
+      fullPath: '/api/attendance/workbook-lease'
+      preLoaderRoute: typeof ApiAttendanceWorkbookLeaseRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/api/auth/google': {
       id: '/api/auth/google'
@@ -1208,15 +1330,19 @@ const HrdoRouteWithChildren = HrdoRoute._addFileChildren(HrdoRouteChildren)
 
 interface LeavesRouteChildren {
   LeavesAccountRoute: typeof LeavesAccountRoute
+  LeavesAttendanceTrackerRoute: typeof LeavesAttendanceTrackerRoute
   LeavesLoginRoute: typeof LeavesLoginRoute
   LeavesRequestsRoute: typeof LeavesRequestsRoute
+  LeavesWorkbookSettingsRoute: typeof LeavesWorkbookSettingsRoute
   LeavesIndexRoute: typeof LeavesIndexRoute
 }
 
 const LeavesRouteChildren: LeavesRouteChildren = {
   LeavesAccountRoute: LeavesAccountRoute,
+  LeavesAttendanceTrackerRoute: LeavesAttendanceTrackerRoute,
   LeavesLoginRoute: LeavesLoginRoute,
   LeavesRequestsRoute: LeavesRequestsRoute,
+  LeavesWorkbookSettingsRoute: LeavesWorkbookSettingsRoute,
   LeavesIndexRoute: LeavesIndexRoute,
 }
 
@@ -1270,6 +1396,10 @@ const rootRouteChildren: RootRouteChildren = {
   DirectorLateAbsencesRoute: DirectorLateAbsencesRoute,
   ServiceSlugRoute: ServiceSlugRoute,
   VerifyTicketTokenRoute: VerifyTicketTokenRoute,
+  ApiAttendanceExcelDeviceRoute: ApiAttendanceExcelDeviceRoute,
+  ApiAttendanceWorkbookConnectorRoute: ApiAttendanceWorkbookConnectorRoute,
+  ApiAttendanceWorkbookLaunchRoute: ApiAttendanceWorkbookLaunchRoute,
+  ApiAttendanceWorkbookLeaseRoute: ApiAttendanceWorkbookLeaseRoute,
   ApiAuthGoogleRoute: ApiAuthGoogleRouteWithChildren,
   ApiGmailCallbackRoute: ApiGmailCallbackRoute,
   ApiGmailConnectRoute: ApiGmailConnectRoute,

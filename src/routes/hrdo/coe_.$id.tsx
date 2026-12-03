@@ -11,7 +11,6 @@ import {
   FileCheck2,
   Info,
   RefreshCw,
-  Send,
   Upload,
   XCircle,
 } from "lucide-react";
@@ -419,7 +418,6 @@ function CoeDetailPage() {
   const [generating, setGenerating] = useState(false);
   const [sending, setSending] = useState(false);
   const [preview, setPreview] = useState<CoeTemplatePreview | null>(null);
-  const [sentTo, setSentTo] = useState("");
   const [manualFile, setManualFile] = useState<File | null>(null);
   const [signature, setSignature] = useState<SignatureValue | null>(null);
   // Only holds what staff typed. Anything not edited falls back to the request's own value.
@@ -640,7 +638,6 @@ function CoeDetailPage() {
   const setField = (key: TemplateKey, value: string) => {
     setTemplateFields((current) => ({ ...current, [key]: value }));
     setPreview(null);
-    setSentTo("");
   };
 
   const requiredKeys: TemplateKey[] = [
@@ -685,7 +682,6 @@ function CoeDetailPage() {
       const payload = templatePayload();
       const result = await unwrap(generateCoeTemplateFn({ data: payload }));
       setPreview({ payload, ...result });
-      setSentTo("");
       toast.success("Word file ready. Download it to review.");
     } catch (error) {
       toast.error(
@@ -703,7 +699,7 @@ function CoeDetailPage() {
 
   const confirmManualDelivery = async () => {
     if (!manualFile) {
-      toast.error("Choose the actual COE file you will send manually.");
+      toast.error("Choose the COE file to upload.");
       return;
     }
     setSending(true);
@@ -714,7 +710,7 @@ function CoeDetailPage() {
       await unwrap(uploadCoeManualDeliveryFn({ data }));
       setTemplateOpen(false);
       setManualFile(null);
-      toast.success("Uploaded COE sent via Gmail and delivery recorded.");
+      toast.success("COE saved to the requestor's portal.");
       await queryClient.invalidateQueries({ queryKey: ["coe"] });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "We couldn't record manual delivery.");
@@ -727,14 +723,13 @@ function CoeDetailPage() {
     if (!preview) return;
     setSending(true);
     try {
-      const result = await unwrap(sendCoeTemplateFn({ data: preview.payload }));
+      await unwrap(sendCoeTemplateFn({ data: preview.payload }));
       setPreview(null);
-      setSentTo(result.recipientEmail);
       setTemplateOpen(false);
-      toast.success(`Word template sent to ${result.recipientEmail}.`);
+      toast.success("COE saved to the requestor's portal.");
       await queryClient.invalidateQueries({ queryKey: ["coe"] });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "We couldn't send the COE template.");
+      toast.error(error instanceof Error ? error.message : "We couldn't save the COE.");
     } finally {
       setSending(false);
     }
@@ -814,7 +809,7 @@ function CoeDetailPage() {
             )}
             <p className="text-xs text-muted-foreground">
               {request.copyType === "both"
-                ? "After upload, HRDO will send one email with the signed soft copy and confirm that the printed hardcopy is ready for pickup."
+                ? "After upload, the signed soft copy is available in the portal and the printed hardcopy is ready for pickup."
                 : COE_COPY_TYPE_HINTS[request.copyType]}
             </p>
           </>
@@ -1073,8 +1068,8 @@ function CoeDetailPage() {
               <DialogTitle>Fill in COE template</DialogTitle>
               <DialogDescription>
                 {isOriginalCopy
-                  ? "This is a hardcopy-only request. Generate the Word file for printing. It will not be emailed."
-                  : "Sign first, fill in the details, generate the final Word COE, then email it to the requestor. The signature will appear above your name."}
+                  ? "This is a hardcopy-only request. Generate the Word file for printing."
+                  : "Sign first, fill in the details, then save the final Word COE to the requestor's portal. The signature will appear above your name."}
               </DialogDescription>
             </DialogHeader>
 
@@ -1230,11 +1225,11 @@ function CoeDetailPage() {
                   <div className="p-3 text-sm text-muted-foreground">
                     When the printed copy is ready, close this window and choose{" "}
                     <span className="font-medium text-foreground">Mark ready for pickup</span>. The
-                    requestor will get a pickup notice.
+                    requestor can check the pickup status in the portal.
                   </div>
                 ) : (
                   <div className="space-y-2 p-3">
-                    <p className="text-sm font-semibold">2. Send the final COE to the requestor</p>
+                    <p className="text-sm font-semibold">2. Save the final COE to the portal</p>
                     <div className="flex flex-wrap gap-2">
                       <Button
                         type="button"
@@ -1243,8 +1238,7 @@ function CoeDetailPage() {
                         }
                         onClick={() => void sendTemplate()}
                       >
-                        <Send className="h-4 w-4" aria-hidden />
-                        {sending ? "Sending…" : "Send via Gmail"}
+                        {sending ? "Saving…" : "Save to portal"}
                       </Button>
                       <Button
                         type="button"
@@ -1258,14 +1252,14 @@ function CoeDetailPage() {
                         }
                       >
                         <Upload className="h-4 w-4" aria-hidden />
-                        Upload file and send via Gmail
+                        Upload a different final file
                       </Button>
                     </div>
                     <div className="space-y-2 rounded-md border border-dashed p-3">
-                      <Label htmlFor="manual-coe-file">COE file for manual sending</Label>
+                      <Label htmlFor="manual-coe-file">Final COE file</Label>
                       <p className="text-xs text-muted-foreground">
-                        Upload the exact PDF or Word file to attach to the Gmail message. The
-                        request is completed only after Gmail confirms delivery.
+                        Upload the signed PDF or Word file. The requestor can download it from the
+                        portal.
                       </p>
                       <Input
                         id="manual-coe-file"
@@ -1282,17 +1276,15 @@ function CoeDetailPage() {
                         disabled={!manualFile || sending}
                         onClick={() => void confirmManualDelivery()}
                       >
-                        {sending ? "Sending…" : "Upload and send via Gmail"}
+                        {sending ? "Saving…" : "Upload to portal"}
                       </Button>
                     </div>
                     <p className="text-xs text-muted-foreground" role="status">
-                      {sentTo
-                        ? `Sent to ${sentTo}.`
-                        : preview
-                          ? isCombinedCopy
-                            ? "One email sends the softcopy and confirms that the hardcopy is ready for pickup."
-                            : "Nothing is emailed until you press Send."
-                          : "Generate the file first."}
+                      {preview
+                        ? isCombinedCopy
+                          ? "The soft copy will appear in the portal; the hardcopy will be ready for pickup."
+                          : "Save the final file to make it available in the portal."
+                        : "Generate the file first."}
                     </p>
                   </div>
                 )}

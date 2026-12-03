@@ -34,9 +34,9 @@ function configureListQueries(profileQuery: () => Promise<unknown>) {
     if (sql.includes("FROM leave_reporting_lines")) return [] as never;
     if (sql.includes("FROM users")) return [] as never;
     if (sql.includes("FROM leave_requests")) return [] as never;
-    if (sql.includes("LEFT JOIN attendance_workday_calendars")) return (await profileQuery()) as never;
+    if (sql.includes("LEFT JOIN attendance_workday_calendars"))
+      return (await profileQuery()) as never;
     if (sql.includes("FROM hr_sheet_profiles")) return [profile] as never;
-    if (sql.includes("FROM leave_email_outbox")) return [{ total: 0 }] as never;
     throw new Error(`Unexpected query: ${sql}`);
   });
 }
@@ -62,7 +62,6 @@ describe("listLeaves", () => {
         workingDates: null,
       },
       workdayCalendarAvailable: false,
-      pendingEmails: 0,
     });
   });
 

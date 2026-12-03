@@ -94,13 +94,6 @@ function Revise() {
       queryClient.invalidateQueries({ queryKey: ["notifications"] }),
     ]);
     toast.success("Request resubmitted. Approval restarts with the Head of Transport Services.");
-    if (result.data.workflowEmail?.sent) {
-      toast.success(
-        `Approval notification emailed to ${result.data.workflowEmail.delivered} configured recipient(s).`,
-      );
-    } else if (result.data.workflowEmail) {
-      toast.error(result.data.workflowEmail.message);
-    }
     await navigate({
       to: "/requests/$id",
       params: { id: r!.id },

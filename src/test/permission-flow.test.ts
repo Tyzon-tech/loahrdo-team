@@ -48,15 +48,13 @@ describe("Permission Slip Approval & Receipt Schemas", () => {
     expect(invalid.success).toBe(false);
   });
 
-  it("validates approvePermissionSchema without requiring email or receiptImage upfront", () => {
+  it("validates approvePermissionSchema without requiring a receipt image upfront", () => {
     const valid = approvePermissionSchema.safeParse({
       id: "2a2a95a1-7916-4baf-8d00-3682eec149b5",
       signature: dummySignature,
-      sendEmail: false,
     });
     expect(valid.success).toBe(true);
     if (valid.success) {
-      expect(valid.data.sendEmail).toBe(false);
       expect(valid.data.receiptImage).toBeUndefined();
     }
   });

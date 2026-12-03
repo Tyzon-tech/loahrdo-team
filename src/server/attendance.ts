@@ -147,6 +147,7 @@ export async function getMyAttendance() {
       `SELECT i.* FROM attendance_leave_incidents i
       JOIN hr_sheet_profiles p ON p.id = i.profile_id
       WHERE p.claimed_by_user_id = ? AND p.is_active = 1 AND i.is_active = 1
+        AND i.incident_date BETWEEN p.cycle_start AND p.cycle_end
       ORDER BY i.incident_date DESC`,
       [current.id],
     ),
@@ -264,7 +265,8 @@ export async function respondToAttendanceIncident(input: unknown) {
     SET i.acknowledged_at = COALESCE(i.acknowledged_at, CURRENT_TIMESTAMP(3)), i.acknowledged_by_user_id = ?,
       i.explanation = COALESCE(?, i.explanation)
     WHERE i.id = ? AND i.revision = ? AND p.claimed_by_user_id = ?
-      AND p.is_active = 1 AND i.is_active = 1 AND i.code IN ('LATE','ABSENT')`,
+      AND p.is_active = 1 AND i.is_active = 1 AND i.code IN ('LATE','ABSENT')
+      AND i.incident_date BETWEEN p.cycle_start AND p.cycle_end`,
       [current.id, data.explanation ?? null, data.incidentId, data.revision, current.id],
       db,
     );
@@ -357,7 +359,7 @@ export async function approveAttendanceClaim(input: unknown) {
       `SELECT * FROM attendance_leave_incidents WHERE profile_id = ?
       AND is_active = 1 AND acknowledged_at IS NULL AND code IN ('LATE','ABSENT')
     AND incident_date BETWEEN ? AND ?`,
-    [profile.id, profile.cycle_start, profile.cycle_end],
+      [profile.id, profile.cycle_start, profile.cycle_end],
       db,
     );
     for (const alert of alerts) await notify(claim.user_id, alert.code, alert.incident_date, db);
@@ -367,7 +369,7 @@ export async function approveAttendanceClaim(input: unknown) {
 
 export async function getAttendanceAdmin() {
   await requireAttendanceAdmin();
-  const [sources, audits, claims, profiles, explanations] = await Promise.all([
+  const [sources, audits, claims, profiles, explanations, incidents] = await Promise.all([
     all<Source[]>("SELECT * FROM sheet_sources ORDER BY staff_group"),
     all<Audit[]>("SELECT * FROM sync_audit_logs ORDER BY started_at DESC LIMIT 50"),
     all<Claim[]>(`SELECT c.*, u.name AS account_name, u.email FROM attendance_profile_claims c
@@ -382,7 +384,20 @@ export async function getAttendanceAdmin() {
       JOIN attendance_leave_incidents i ON i.id = r.incident_id
       JOIN users u ON u.id = r.user_id WHERE r.explanation IS NOT NULL
       ORDER BY r.acknowledged_at DESC LIMIT 100`),
+    all<Incident[]>(
+      `SELECT i.* FROM attendance_leave_incidents i
+       JOIN hr_sheet_profiles p ON p.id=i.profile_id
+       WHERE p.is_active=1 AND i.is_active=1
+         AND i.incident_date BETWEEN p.cycle_start AND p.cycle_end
+       ORDER BY i.incident_date DESC`,
+    ),
   ]);
+  const incidentsByProfile = new Map<string, Incident[]>();
+  for (const incident of incidents) {
+    const profileIncidents = incidentsByProfile.get(incident.profile_id) ?? [];
+    profileIncidents.push(incident);
+    incidentsByProfile.set(incident.profile_id, profileIncidents);
+  }
   return {
     sources: STAFF_GROUPS.map((group) => {
       const source = sources.find((s) => s.staff_group === group);
@@ -410,6 +425,26 @@ export async function getAttendanceAdmin() {
           row: p.sheet_row_number,
           claimed: Boolean(p.claimed_by_user_id),
         })),
+    })),
+    employees: profiles.map((profile) => ({
+      id: profile.id,
+      departmentGroup: profile.department_group,
+      sheetRowNumber: profile.sheet_row_number,
+      fullName: profile.full_name,
+      leavesThisMonth: Number(profile.leaves_this_month),
+      leavesThisYear: Number(profile.leaves_this_year),
+      remainingEl: Number(profile.remaining_el),
+      remainingSl: Number(profile.remaining_sl),
+      remainingVl: Number(profile.remaining_vl),
+      remainingBl: Number(profile.remaining_bl),
+      incidents: (incidentsByProfile.get(profile.id) ?? []).map((incident) => ({
+        id: incident.id,
+        date: String(incident.incident_date).slice(0, 10),
+        code: incident.code,
+        leaveType: attendanceLeaveType(incident.code),
+        creditedDays: Number(incident.credited_days),
+        revision: incident.revision,
+      })),
     })),
     logs: audits.map((log) => ({
       id: log.id,
@@ -528,7 +563,12 @@ export async function ingestSheetsSnapshot(input: unknown) {
          VALUES (?,?,?,?,CURRENT_TIMESTAMP(3))
          ON DUPLICATE KEY UPDATE cycle_start=VALUES(cycle_start),cycle_end=VALUES(cycle_end),
            working_dates=VALUES(working_dates),synced_at=CURRENT_TIMESTAMP(3)`,
-        [data.departmentGroup, matrix.cycleStart, matrix.cycleEnd, JSON.stringify(matrix.workingDates)],
+        [
+          data.departmentGroup,
+          matrix.cycleStart,
+          matrix.cycleEnd,
+          JSON.stringify(matrix.workingDates),
+        ],
         db,
       );
       await run(
@@ -537,6 +577,17 @@ export async function ingestSheetsSnapshot(input: unknown) {
         db,
       );
       let changesApplied = 0;
+      const retiredOutOfCycleIncidents = await run(
+        `UPDATE attendance_leave_incidents i
+         JOIN hr_sheet_profiles p ON p.id = i.profile_id
+         SET i.is_active = 0, i.revision = i.revision + 1,
+           i.synced_at = CURRENT_TIMESTAMP(3)
+         WHERE p.department_group = ? AND i.is_active = 1
+           AND (i.incident_date < ? OR i.incident_date > ?)`,
+        [data.departmentGroup, matrix.cycleStart, matrix.cycleEnd],
+        db,
+      );
+      changesApplied += retiredOutOfCycleIncidents.affectedRows;
       for (const row of matrix.rows) {
         const previous = byRow.get(row.sheetRowNumber);
         const profileId = previous?.id ?? randomUUID();

@@ -39,7 +39,6 @@ function PrintTicket() {
   const [sending, setSending] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [ticketSent, setTicketSent] = useState(false);
-  const [ticketEmailSent, setTicketEmailSent] = useState(false);
   const [verificationUrl, setVerificationUrl] = useState("");
   const [verificationQr, setVerificationQr] = useState("");
   const [verificationQrFailed, setVerificationQrFailed] = useState(false);
@@ -245,12 +244,7 @@ function PrintTicket() {
         queryClient.invalidateQueries({ queryKey: ["requests"] }),
         queryClient.invalidateQueries({ queryKey: ["request", r.id], refetchType: "none" }),
       ]);
-      if (result.data.emailDelivery.sent) {
-        setTicketEmailSent(true);
-        toast.success("Trip ticket emailed to the requisitioner's configured address.");
-      } else {
-        toast.error(result.data.emailDelivery.message);
-      }
+      toast.success("Official trip ticket saved to the requisitioner's portal.");
       await navigate({
         to: "/requests/$id",
         params: { id: r.id },
@@ -265,7 +259,7 @@ function PrintTicket() {
 
   return (
     <>
-      {sending && <LoadingScreen label="Sending trip ticket" mode="overlay" />}
+      {sending && <LoadingScreen label="Saving trip ticket" mode="overlay" />}
       <div className="print-sheet min-h-screen bg-background py-6 print:min-h-0 print:bg-white print:py-0">
         <div className="no-print mx-auto mb-4 flex max-w-[210mm] items-center justify-between px-4">
           <Button asChild variant="ghost">
@@ -294,23 +288,22 @@ function PrintTicket() {
             )}
             <Button
               onClick={() => void sendToRequisitioner()}
-              disabled={!approved || !verificationQr || sending || ticketEmailSent}
+              disabled={!approved || !verificationQr || sending || ticketSent}
             >
               <Send className="h-4 w-4" aria-hidden />
               {sending
-                ? "Sending…"
-                : ticketEmailSent
-                  ? "Trip Ticket Sent"
+                ? "Saving…"
+                : ticketSent
+                  ? "Ticket Saved"
                   : ticketAlreadySent
-                    ? "Resend Trip Ticket"
-                    : "Send Trip Ticket"}
+                    ? "Update Official Ticket"
+                    : "Save Official Ticket"}
             </Button>
           </div>
         </div>
         {approved && (
           <p className="no-print mx-auto mb-3 max-w-[210mm] px-4 text-xs text-muted-foreground">
-            The approved ticket will be emailed to the requisitioner&apos;s configured address and
-            attached to their in-app notification.
+            The approved ticket is saved to the requisitioner&apos;s in-app notification.
             {!verificationQr &&
               (verificationQrFailed
                 ? " The verification QR could not be created. Reload before sending the ticket."

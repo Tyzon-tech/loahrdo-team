@@ -1,6 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import type { RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { getCookie, setCookie, deleteCookie } from "@tanstack/react-start/server";
+import { getCookie, setCookie, deleteCookie, getRequestHeader } from "@tanstack/react-start/server";
 import { all, getPool, run } from "@/server/db";
 import {
   attendanceViewer,
@@ -18,7 +19,19 @@ import { hrdoLogin, hrdoViewer, ensureHrdoGoogleAccount } from "@/server/hrdo/au
 import { listRequests } from "@/server/requests";
 import { listAdminReceipts } from "@/server/admin-receipts";
 import { hashPassword } from "@/server/password";
-import { safeAttendanceTarget } from "@/lib/attendance-access";
+import { attendanceExcelBrowser, attendanceExcelDevice } from "@/server/attendance-excel-devices";
+import { attendanceExcelIdentityProof } from "@/server/attendance-excel-identity";
+import { verifyLaunchTicket } from "../../scripts/attendance-excel-verify-identity.mjs";
+import {
+  attendanceDestination,
+  attendanceTrackerAllowed,
+  safeAttendanceTarget,
+} from "@/lib/attendance-access";
+import {
+  getAttendanceWorkbookConnectorState,
+  listAttendanceTrackers,
+  listAttendanceWorkbookRegistry,
+} from "@/server/attendance-workbook-registry";
 
 vi.mock("@tanstack/react-start/server", () => ({
   getCookie: vi.fn(),
@@ -159,6 +172,111 @@ describe.skipIf(!safe)("Attendance portal authentication and scope", () => {
     };
     expect(await attendanceViewer()).toBeNull();
     expect(await all("SELECT id FROM attendance_sessions WHERE user_id = ?", [id])).toHaveLength(1);
+  });
+
+  it("grants tracker access to ready internal HRDO staff while reserving settings for admins", async () => {
+    const id = await newAttendanceAccount();
+    await run("UPDATE users SET profile_complete=1, must_change_password=0 WHERE id=?", [id]);
+    const session = await createAttendanceSession(id);
+    cookies[ATTENDANCE_SESSION_COOKIE] = session.token;
+    await expect(listAttendanceTrackers()).rejects.toThrow("Only authorized HRDO personnel");
+    await run(
+      "INSERT INTO hrdo_users (id,name,email,password_hash,role,is_external,must_change_password) VALUES (?, 'Internal HR', ?, 'test', 'hrdo_staff', 0, 0)",
+      [randomUUID(), email],
+    );
+    const current = (await attendanceViewer())!;
+    expect(attendanceDestination(current, "/leaves/attendance-tracker")).toBe(
+      "/leaves/attendance-tracker",
+    );
+    expect(attendanceDestination(current, "/leaves/workbook-settings")).toBe("/leaves");
+    await expect(listAttendanceTrackers()).resolves.toEqual(expect.any(Array));
+    await expect(listAttendanceWorkbookRegistry()).rejects.toThrow("Only HRDO administrators");
+    await run("UPDATE hrdo_users SET is_external=1 WHERE email=?", [email]);
+    expect(attendanceTrackerAllowed(await attendanceViewer())).toBe(false);
+    await expect(listAttendanceTrackers()).rejects.toThrow("Only authorized HRDO personnel");
+  });
+
+  it("pairs a device once, restricts the pairing receipt to its login, and rotates device credentials", async () => {
+    const id = await newAttendanceAccount();
+    await run("UPDATE users SET profile_complete=1,must_change_password=0 WHERE id=?", [id]);
+    await run(
+      "INSERT INTO hrdo_users (id,name,email,password_hash,role,is_external,must_change_password) VALUES (?, 'Internal HR', ?, 'test', 'hrdo_staff', 0, 0)",
+      [randomUUID(), email],
+    );
+    const origin = "http://127.0.0.1:8081";
+    vi.mocked(getRequestHeader).mockImplementation((name) =>
+      name === "origin" ? origin : undefined,
+    );
+    const current = await createAttendanceSession(id);
+    cookies[ATTENDANCE_SESSION_COOKIE] = current.token;
+    const credential = randomBytes(32).toString("base64url");
+    try {
+      const pair = await attendanceExcelBrowser({ action: "pair", origin });
+      expect(pair.serverId).toMatch(/^[a-f0-9]{64}$/);
+      expect(new URL(pair.uri!).searchParams.get("origin")).toBe(origin);
+      const ticket = new URL(pair.uri!).searchParams.get("ticket");
+      const key = (await attendanceExcelIdentityProof(randomBytes(32).toString("base64url")))
+        .publicKey;
+      expect(() =>
+        verifyLaunchTicket({
+          action: "pair",
+          origin,
+          ticket: ticket!,
+          signature: new URL(pair.uri!).searchParams.get("proof")!,
+          publicKey: key,
+        }),
+      ).not.toThrow();
+      const redeem = { action: "pair", origin, ticket, credential, name: "HR Test PC" };
+      const device = await attendanceExcelDevice(redeem, null);
+      if (!("id" in device)) throw new Error("Pairing did not return a device ID.");
+      await expect(attendanceExcelDevice(redeem, null)).rejects.toThrow("no longer authorized");
+      await expect(attendanceExcelBrowser({ action: "pair-status", id: pair.id })).resolves.toEqual(
+        { deviceId: device.id },
+      );
+      const reconnect = await attendanceExcelBrowser({ action: "pair", origin });
+      const reconnectTicket = new URL(reconnect.uri!).searchParams.get("ticket");
+      await expect(
+        attendanceExcelDevice(
+          { action: "pair", origin, ticket: reconnectTicket, name: "HR Test PC" },
+          credential,
+        ),
+      ).resolves.toEqual({ id: device.id });
+      const [deviceCount] = await all<Array<RowDataPacket & { count: number }>>(
+        "SELECT COUNT(*) AS count FROM attendance_excel_devices WHERE enrolled_by=?",
+        [id],
+      );
+      expect(deviceCount?.count).toBe(1);
+      const nextLogin = await createAttendanceSession(id);
+      cookies[ATTENDANCE_SESSION_COOKIE] = nextLogin.token;
+      await expect(attendanceExcelBrowser({ action: "pair-status", id: pair.id })).resolves.toEqual(
+        { deviceId: null },
+      );
+      await expect(getAttendanceWorkbookConnectorState(credential)).rejects.toThrow(
+        "no longer authorized",
+      );
+      await run(
+        "UPDATE attendance_excel_devices SET renewed_at=DATE_SUB(NOW(),INTERVAL 2 DAY) WHERE id=?",
+        [device.id],
+      );
+      const nextCredential = randomBytes(32).toString("base64url");
+      const renew = { action: "renew", credential: nextCredential };
+      await expect(attendanceExcelDevice(renew, credential)).resolves.toMatchObject({
+        id: device.id,
+      });
+      await expect(attendanceExcelDevice(renew, credential)).resolves.toMatchObject({
+        id: device.id,
+      });
+      await expect(attendanceExcelDevice({ action: "health" }, credential)).rejects.toThrow(
+        "no longer authorized",
+      );
+      await expect(
+        attendanceExcelDevice({ action: "health" }, nextCredential),
+      ).resolves.toMatchObject({ id: device.id });
+    } finally {
+      vi.mocked(getRequestHeader).mockReset();
+      await run("DELETE FROM attendance_excel_tickets WHERE user_id=?", [id]);
+      await run("DELETE FROM attendance_excel_devices WHERE enrolled_by=?", [id]);
+    }
   });
 
   it("blocks forged main sessions even when an attendance token is reused as loa_session", async () => {

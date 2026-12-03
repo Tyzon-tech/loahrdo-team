@@ -17,6 +17,7 @@ This page is Part IX of the technical documentation. Use the sections below to d
     **Cause:** Five consecutive failed password attempts trigger a 15-minute lockout. The server stores `failed_attempts` and `locked_until` on the user row.
 
     **Fix:** Wait for the lockout to expire, or ask an administrator to reset the password from `/profile`. A successful password reset clears `failed_attempts` and `locked_until`.
+
   </Accordion>
 
   <Accordion title="Password change keeps repeating">
@@ -25,6 +26,7 @@ This page is Part IX of the technical documentation. Use the sections below to d
     **Cause:** The `must_change_password` flag is still set, or the new password does not meet the policy (12-128 characters, lowercase, uppercase, number, symbol).
 
     **Fix:** Ensure the new password satisfies all policy rules. If the loop continues, sign out and sign in again so the session refreshes.
+
   </Accordion>
 
   <Accordion title="Forgot-password code never arrives">
@@ -33,6 +35,7 @@ This page is Part IX of the technical documentation. Use the sections below to d
     **Cause:** Gmail delivery may be failing, or the address is incorrect.
 
     **Fix:** Check the email address for typos. Verify that `GOOGLE_SENDER_EMAIL` is authorized and that `GOOGLE_REFRESH_TOKEN` is present. Ask an administrator to check the server logs for `[gmail]` errors.
+
   </Accordion>
 </AccordionGroup>
 
@@ -47,6 +50,7 @@ This page is Part IX of the technical documentation. Use the sections below to d
     **Cause:** Gmail delivery failed, or the email domain is not allowed.
 
     **Fix:** Confirm the address ends with `@lyceumalabang.edu.ph`. Check spam folders. Ask an administrator to verify Gmail connectivity at `/api/gmail/connect`.
+
   </Accordion>
 
   <Accordion title="OTP rejected as incorrect">
@@ -55,6 +59,7 @@ This page is Part IX of the technical documentation. Use the sections below to d
     **Cause:** The code was typed incorrectly, expired, or exceeded the maximum attempts.
 
     **Fix:** Codes expire in 10 minutes and allow 5 attempts. Click resend after 60 seconds and enter the new code carefully.
+
   </Accordion>
 </AccordionGroup>
 
@@ -69,6 +74,7 @@ This page is Part IX of the technical documentation. Use the sections below to d
     **Cause:** `GOOGLE_CLIENT_ID` or `GOOGLE_CLIENT_SECRET` is missing.
 
     **Fix:** Add the institutional OAuth credentials to `.env` and restart the server.
+
   </Accordion>
 
   <Accordion title="Use your @lyceumalabang.edu.ph Google account">
@@ -77,6 +83,7 @@ This page is Part IX of the technical documentation. Use the sections below to d
     **Cause:** The signed-in Google account is not from the allowed institutional domain.
 
     **Fix:** Sign in with an institutional Google account. Only requisitioners can use Google sign-in; staff accounts must use the module-specific password login.
+
   </Accordion>
 
   <Accordion title="This is not a requisitioner account">
@@ -85,6 +92,7 @@ This page is Part IX of the technical documentation. Use the sections below to d
     **Cause:** The institutional Google account belongs to a user whose role is not `requisitioner`.
 
     **Fix:** Use the correct module login (HRDO or Permission Slip) or ask an administrator to confirm the account role.
+
   </Accordion>
 
   <Accordion title="Callback rejected: missing or mismatched OAuth state">
@@ -93,6 +101,7 @@ This page is Part IX of the technical documentation. Use the sections below to d
     **Cause:** The `SITE_URL` does not match the callback origin, or state cookies did not reach the callback host.
 
     **Fix:** Ensure `SITE_URL` matches the public origin exactly. For local development, use `http://localhost:8080`. Verify that `GOOGLE_SIGNIN_REDIRECT_URI` is registered on the OAuth client.
+
   </Accordion>
 </AccordionGroup>
 
@@ -101,8 +110,8 @@ This page is Part IX of the technical documentation. Use the sections below to d
 ## Email delivery and Gmail reconnect
 
 <AccordionGroup>
-  <Accordion title="Email status shows failed">
-    **Symptom:** A notification or receipt shows `email_status: failed`.
+  <Accordion title="Account-access email not received">
+    **Symptom:** A verification code, recovery code, or temporary password email is not received.
 
     **Cause:** `GOOGLE_REFRESH_TOKEN` is missing, expired, or the sender account lost Gmail send authorization.
 
@@ -111,7 +120,8 @@ This page is Part IX of the technical documentation. Use the sections below to d
     1. Confirm `GOOGLE_SENDER_EMAIL` matches the authorized account.
     2. Visit `/api/gmail/connect` (localhost only in non-production) and re-authorize the sender.
     3. Check server logs for `[gmail] OAuth refresh failed` or `401/403` responses.
-    4. Retry the action (resend ticket, resend receipt) after reconnecting.
+    4. Retry the account-access action after reconnecting. Request status and documents are available only in the portal.
+
   </Accordion>
 
   <Accordion title="Account created, but its email was not sent">
@@ -120,6 +130,7 @@ This page is Part IX of the technical documentation. Use the sections below to d
     **Cause:** Gmail delivery failed after the database transaction committed.
 
     **Fix:** The account exists. Reconnect Gmail and reset the user's password from `/profile`; the reset email will be retried.
+
   </Accordion>
 </AccordionGroup>
 
@@ -134,6 +145,7 @@ This page is Part IX of the technical documentation. Use the sections below to d
     **Cause:** The existing `.env` contains a `DB_PASSWORD` shorter than 20 characters.
 
     **Fix:** Remove or increase `DB_PASSWORD` in `.env` to at least 20 characters, then rerun `npm run db:setup`. The script will generate a strong password if the variable is missing.
+
   </Accordion>
 
   <Accordion title="setup-db refuses a weak TICKET_VERIFICATION_SECRET">
@@ -142,6 +154,7 @@ This page is Part IX of the technical documentation. Use the sections below to d
     **Cause:** The existing `.env` contains a `TICKET_VERIFICATION_SECRET` shorter than 32 bytes.
 
     **Fix:** Remove or increase the secret to at least 32 characters, then rerun the script. The script generates a 32-byte base64url secret automatically when the variable is missing.
+
   </Accordion>
 
   <Accordion title="Database connection timeout">
@@ -150,6 +163,7 @@ This page is Part IX of the technical documentation. Use the sections below to d
     **Cause:** The MySQL server is unreachable, or the pool configuration is misaligned.
 
     **Fix:** Verify `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD`. Check that the MySQL service is running (Laragon locally, or the production database host). Review `DB_CONNECTION_LIMIT` and `DB_QUEUE_LIMIT` if the pool is exhausted.
+
   </Accordion>
 </AccordionGroup>
 
@@ -164,6 +178,7 @@ This page is Part IX of the technical documentation. Use the sections below to d
     **Cause:** The request is not in an approved, dispatched, or completed status; the approval timestamp does not match the token; or the ticket digest changed.
 
     **Fix:** Confirm the request status in `/requests/$id`. If the request was returned or rejected, the ticket is invalid. If the request was approved but the ticket still fails, the token may have been tampered with or the `TICKET_VERIFICATION_SECRET` differs between instances.
+
   </Accordion>
 
   <Accordion title="Ticket verification returns 503">
@@ -172,6 +187,7 @@ This page is Part IX of the technical documentation. Use the sections below to d
     **Cause:** A server-side exception occurred during verification, such as a missing `TICKET_VERIFICATION_SECRET`.
 
     **Fix:** Check the server logs for `[ticket-verification]` errors. Ensure `TICKET_VERIFICATION_SECRET` is set and is at least 32 bytes on every server instance.
+
   </Accordion>
 </AccordionGroup>
 
@@ -186,6 +202,7 @@ This page is Part IX of the technical documentation. Use the sections below to d
     **Cause:** The `x-webhook-secret` header is missing or does not match `LATE_ABSENCES_WEBHOOK_SECRET`.
 
     **Fix:** Confirm the secret header value matches the environment variable exactly. If `LATE_ABSENCES_WEBHOOK_SECRET` is not configured, set it in `.env` and restart.
+
   </Accordion>
 
   <Accordion title="Webhook returns 400">
@@ -194,6 +211,7 @@ This page is Part IX of the technical documentation. Use the sections below to d
     **Cause:** The payload is malformed, the spreadsheet ID is missing, or the staff group is unsupported.
 
     **Fix:** Verify the JSON body contains the expected fields. Confirm `LATE_ABSENCES_NON_TEACHING_SPREADSHEET_ID`, `LATE_ABSENCES_COLLEGE_SPREADSHEET_ID`, and `LATE_ABSENCES_BASIC_ED_SPREADSHEET_ID` are set. Check the server logs for `[late-absences-webhook]` details.
+
   </Accordion>
 </AccordionGroup>
 
@@ -208,6 +226,7 @@ This page is Part IX of the technical documentation. Use the sections below to d
     **Cause:** The file exceeds `COE_MAX_DOCUMENT_BYTES` (5 MB).
 
     **Fix:** Compress or reduce the PDF/DOCX to under 5 MB, then retry.
+
   </Accordion>
 
   <Accordion title="Upload rejected: invalid format">
@@ -216,6 +235,7 @@ This page is Part IX of the technical documentation. Use the sections below to d
     **Cause:** Only PDF and DOCX are accepted.
 
     **Fix:** Convert the document to PDF or DOCX and upload again.
+
   </Accordion>
 
   <Accordion title="COE request stays overdue">
@@ -224,6 +244,7 @@ This page is Part IX of the technical documentation. Use the sections below to d
     **Cause:** The deadline is fixed at submission time and is never reset by a correction.
 
     **Fix:** Process the request as soon as possible. The overdue label is informational; it does not block further processing.
+
   </Accordion>
 </AccordionGroup>
 
@@ -238,14 +259,16 @@ This page is Part IX of the technical documentation. Use the sections below to d
     **Cause:** A required field is missing, the reason is shorter than 5 characters or longer than 500, or the signature is missing.
 
     **Fix:** Fill in all fields, keep the reason between 5 and 500 characters, and draw or upload a signature.
+
   </Accordion>
 
-  <Accordion title="Permission Slip receipt not sent">
-    **Symptom:** After approval, the employee did not receive the receipt email.
+  <Accordion title="Permission Slip receipt not visible">
+    **Symptom:** After approval, the employee cannot open the receipt in the portal.
 
-    **Cause:** Gmail delivery failed, or the receipt image was not persisted.
+    **Cause:** The slip is not approved yet, the viewer is not the owner, or the receipt page could not load.
 
-    **Fix:** From the slip detail page, click **Send receipt** to retry email delivery. If it still fails, reconnect Gmail and try again. The archived receipt image can also be downloaded directly.
+    **Fix:** Sign in as the employee and open the approved slip from **My Permission Slips**. Use **View Receipt** to open and download it. If the page fails, ask the administrator to check the stored slip status.
+
   </Accordion>
 </AccordionGroup>
 
@@ -259,7 +282,7 @@ If an issue cannot be resolved with the fixes above, record the following before
 - Time and request or slip ID
 - Browser and page route
 - Server log reference (look for `[gmail]`, `[ticket-verification]`, `[late-absences-webhook]`, or `[google-signin]`)
-- Database state (status, `locked_until`, `email_status`)
-- Whether the operation committed successfully (records exist even if email failed)
+- Database state (request status, `locked_until`, document or receipt availability)
+- Whether the operation committed successfully (request updates no longer depend on email delivery)
 
 Escalate authentication, database, OAuth, Gmail, or security incidents to the system administrator. Escalate approval or policy decisions to the designated organizational owner.

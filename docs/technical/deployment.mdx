@@ -188,7 +188,7 @@ These schedules and retention periods are institutional recommendations. Adjust 
 | --- | --- |
 | `DB_SLOW_QUERY_MS` | Queries exceeding the threshold are logged. Investigate slow paths, missing indexes, or pool exhaustion. |
 | `attendance_sync_logs` | Review sync results and errors after each Google Sheets webhook or manual sync. |
-| `notifications.email_status` | Check `pending`, `sent`, and `failed` counts. Retry ticket delivery from the print page when needed. Mail failure does not undo the underlying database action. |
+| `notifications` | Check unread in-app notifications and legacy `email_status` values. Request updates and documents do not depend on email delivery. |
 | Application logs | OAuth callback failures, session and lockout trends, disk use for uploaded documents and backups. |
 
 ## Operational runbook tasks
@@ -201,6 +201,6 @@ These schedules and retention periods are institutional recommendations. Adjust 
 | Manage HRDO processor accounts | Super Admin, central admin | Create or reset processor accounts from the system access or HRDO admin pages. |
 | Update vehicle records | Transport Head, Transport Personnel, Admin | Add, update, or remove vehicles from the Vehicles page. |
 | Handle attendance discrepancies | Admin, Director | Review flagged discrepancies on `/admin/late-absences` or `/director/late-absences` and resolve or escalate. |
-| Retry failed ticket email | Transport Personnel | From the print page, resend the official trip ticket to the requisitioner. |
+| Reissue the official trip ticket | Transport Personnel | From the print page, save the official trip ticket to the requisitioner's portal. |
 | Review trip archive and analytics | Admin | Use Trip Archive & Analytics to search by ticket, destination, requester, driver, or vehicle; filter by travel dates; and review totals, completed trips, daily activity, and destination counts. |
 | Verify QR ticket validity | Guard, any verifier | Scan the QR code or visit `/verify-ticket/$token`. The server checks the HMAC signature against the database and shows the authoritative request data. |

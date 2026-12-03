@@ -21,7 +21,7 @@ import { all, run, withTransaction } from "../db";
 import { requirePermissionViewer } from "./auth";
 import { requireViewer } from "../auth";
 import { hashPassword } from "../password";
-import { sendPermissionSlipEmail, sendTemporaryPasswordEmail } from "../gmail";
+import { sendTemporaryPasswordEmail } from "../gmail";
 
 export const PERMISSION_HEAD_DEPARTMENT = "Human Resources Development Office";
 
@@ -414,34 +414,7 @@ export async function submitPermissionSlip(input: unknown) {
     );
   });
 
-  const deliveries = await Promise.all(
-    signatories.map((signatory) =>
-      sendPermissionSlipEmail({
-        kind: "head_review",
-        recipientName: signatory.name,
-        recipientEmail: signatory.email,
-        permissionId: id,
-        employeeName: viewer.name,
-        department: data.department,
-        requestedDate: data.requestedDate,
-        timeOut: data.timeOut,
-        timeIn: data.timeIn,
-        reason: data.reason,
-      }),
-    ),
-  );
-  const delivered = deliveries.reduce((total, result) => total + result.delivered, 0);
-  const failed = deliveries.reduce((total, result) => total + result.failed, 0);
-  const emailDelivery =
-    failed > 0
-      ? {
-          sent: false as const,
-          delivered,
-          failed,
-          message: `The Permission Slip was saved, but email delivery failed for ${failed} signatory recipient(s).`,
-        }
-      : { sent: true as const, delivered, failed: 0 as const };
-  return { id, emailDelivery };
+  return { id };
 }
 
 export async function listMyPermissionSlips() {
@@ -509,35 +482,13 @@ export async function approvePermissionSlip(input: unknown) {
     );
   });
 
-  const emailDelivery = data.sendEmail
-    ? await sendPermissionSlipEmail({
-        kind: "employee_approved",
-        recipientName: slip.employeeName,
-        recipientEmail: slip.employeeEmail,
-        permissionId: slip.id,
-        employeeName: slip.employeeName,
-        department: slip.department,
-        requestedDate: slip.requestedDate,
-        timeOut: slip.timeOut,
-        timeIn: slip.timeIn,
-        reason: slip.reason,
-        ...(data.receiptImage
-          ? {
-              attachment: {
-                filename: `permission-slip-${slip.id}.png`,
-                mime: "image/png",
-                content: Buffer.from(data.receiptImage.split(",")[1] ?? "", "base64"),
-              },
-            }
-          : {}),
-      })
-    : {
-        sent: false as const,
-        delivered: 0,
-        failed: 0,
-        message: "The Permission Slip was approved without sending an email.",
-      };
-  return { emailDelivery };
+  if (data.receiptImage) {
+    await run("UPDATE permission_slips SET receipt_image = ? WHERE id = ?", [
+      Buffer.from(data.receiptImage.split(",")[1] ?? "", "base64"),
+      slip.id,
+    ]);
+  }
+  return { ok: true as const };
 }
 
 export async function rejectPermissionSlip(input: unknown) {
@@ -566,20 +517,7 @@ export async function rejectPermissionSlip(input: unknown) {
       conn,
     );
   });
-  const emailDelivery = await sendPermissionSlipEmail({
-    kind: "employee_rejected",
-    recipientName: slip.employeeName,
-    recipientEmail: slip.employeeEmail,
-    permissionId: slip.id,
-    employeeName: slip.employeeName,
-    department: slip.department,
-    requestedDate: slip.requestedDate,
-    timeOut: slip.timeOut,
-    timeIn: slip.timeIn,
-    reason: slip.reason,
-    rejectionReason: data.reason,
-  });
-  return { emailDelivery };
+  return { ok: true as const };
 }
 
 export async function persistPermissionSlipReceipt(input: unknown) {
@@ -595,53 +533,4 @@ export async function persistPermissionSlipReceipt(input: unknown) {
     slip.id,
   ]);
   return { ok: true };
-}
-
-export async function sendPermissionSlipReceipt(input: unknown) {
-  const viewer = await requireReceiptArchiver();
-  const data = parseInput(sendPermissionReceiptSchema, input);
-  const slip = await loadPermission(data.id);
-  if (!slip) throw new AppError("Permission slip not found.");
-  if (slip.status !== "approved") {
-    throw new AppError("The Permission Slip must be approved before sending the receipt.");
-  }
-  await run("UPDATE permission_slips SET receipt_image = ? WHERE id = ? AND status = 'approved'", [
-    Buffer.from(data.receiptImage.split(",")[1] ?? "", "base64"),
-    slip.id,
-  ]);
-
-  const emailDelivery = await sendPermissionSlipEmail({
-    kind: "employee_approved",
-    recipientName: slip.employeeName,
-    recipientEmail: slip.employeeEmail,
-    permissionId: slip.id,
-    employeeName: slip.employeeName,
-    department: slip.department,
-    requestedDate: slip.requestedDate,
-    timeOut: slip.timeOut,
-    timeIn: slip.timeIn,
-    reason: slip.reason,
-    attachment: {
-      filename: `permission-slip-${slip.id}.png`,
-      mime: "image/png",
-      content: Buffer.from(data.receiptImage.split(",")[1] ?? "", "base64"),
-    },
-  });
-
-  if (emailDelivery.sent) {
-    await run(
-      `INSERT INTO permission_history
-        (id, permission_slip_id, actor_id, actor_name, actor_role, type, message)
-       VALUES (?, ?, ?, ?, 'department_head', 'approved', ?)`,
-      [
-        randomUUID(),
-        slip.id,
-        viewer.id,
-        viewer.name,
-        `Permission slip receipt sent to ${slip.employeeEmail} via Gmail.`,
-      ],
-    );
-  }
-
-  return { emailDelivery };
 }

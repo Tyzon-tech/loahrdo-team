@@ -271,7 +271,7 @@ export const Route = createFileRoute("/api/gmail/callback")({
 
         const response = htmlPage(
           "Gmail connected",
-          `The approved sender ${identity.email} is connected. Workflow requests go to the configured signatory accounts, and trip tickets go to the request owner's account. No test email was sent. Restart the app before using these credentials in another environment.`,
+          `The approved sender ${identity.email} is connected for account-access emails. Request updates and documents stay in the portal. No test email was sent. Restart the app before using these credentials in another environment.`,
         );
         headers.forEach((value, key) => response.headers.append(key, value));
         return response;

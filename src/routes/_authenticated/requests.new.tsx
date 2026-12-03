@@ -50,13 +50,6 @@ function NewRequest() {
     await queryClient.invalidateQueries({ queryKey: ["requests"] });
     await queryClient.invalidateQueries({ queryKey: ["dashboard-stats"] });
     toast.success(`Request ${result.data.number} submitted.`);
-    if (result.data.workflowEmail?.sent) {
-      toast.success(
-        `Approval notification emailed to ${result.data.workflowEmail.delivered} configured recipient(s).`,
-      );
-    } else if (result.data.workflowEmail) {
-      toast.error(result.data.workflowEmail.message);
-    }
     await navigate({
       to: "/requests/$id",
       params: { id: result.data.id },
@@ -76,4 +69,8 @@ function NewRequest() {
       />
     </div>
   );
+
+  return (      
+    <div className="mx-auto w-full max-"></div>
+  )
 }

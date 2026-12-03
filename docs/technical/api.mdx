@@ -79,7 +79,6 @@ Uses the `loa_permission_session` cookie and the `permission_sessions` table. Ac
 | `getPermissionSlipFn` | POST | Owner, signatory, admins | Returns one slip |
 | `approvePermissionSlipFn` | POST | Signatory | Approves a slip with the signatory signature |
 | `rejectPermissionSlipFn` | POST | Signatory | Rejects a slip with a reason |
-| `sendPermissionSlipReceiptFn` | POST | Signatory | Emails the PNG receipt to the employee |
 | `persistPermissionSlipReceiptFn` | POST | Signatory | Saves the PNG receipt to `permission_slips.receipt_image` |
 | `listPermissionSignatoriesFn` | GET | Super Admin | Lists assigned signatories |
 | `listPermissionSignatoryCandidatesFn` | GET | Super Admin | Lists accounts that can be assigned |
@@ -104,9 +103,9 @@ Uses the `loa_permission_session` cookie and the `permission_sessions` table. Ac
 | `rejectCoeRequestFn` | POST | HRDO Processor | Rejects with a reason |
 | `startCoeProcessingFn` | POST | HRDO Processor | Moves the request to `processing` |
 | `generateCoeTemplateFn` | POST | HRDO Processor | Builds the COE document template |
-| `sendCoeTemplateFn` | POST | HRDO Processor | Emails the template or final soft copy |
+| `sendCoeTemplateFn` | POST | HRDO Processor | Saves the generated final COE to the portal |
 | `uploadCoeDocumentFn` | POST | HRDO Processor | Uploads the signed PDF or DOCX (5 MB max) |
-| `uploadCoeManualDeliveryFn` | POST | HRDO Processor | Records a manually delivered copy |
+| `uploadCoeManualDeliveryFn` | POST | HRDO Processor | Uploads the final COE for portal download |
 | `markCoeReadyFn` | POST | HRDO Processor | Sets `ready_for_pickup` |
 | `releaseCoeDocumentFn` | POST | HRDO Processor | Releases the printed copy and records who received it |
 | `getCoeDocumentFn` | POST | Owner, HRDO Processor | Downloads the stored document |
@@ -133,7 +132,7 @@ Uses the `loa_permission_session` cookie and the `permission_sessions` table. Ac
 | `approveRequestFn` | POST | Stage signatory or assigned alternate | Signs the current stage |
 | `rejectRequestFn` | POST | Stage signatory or assigned alternate | Returns the request with a reason |
 | `resubmitRequestFn` | POST | Requisitioner | Resubmits a returned request (new attempt) |
-| `sendTripTicketFn` | POST | Transport staff, admins | Emails the official trip ticket image |
+| `sendTripTicketFn` | POST | Transport staff, admins | Stores the official trip ticket image for the requisitioner |
 | `dashboardStatsFn` | GET | Signed-in users | Dashboard counters |
 | `listVehiclesFn` | GET | Signed-in users | Lists vehicles |
 | `addVehicleFn` | POST | `canManageVehicles` | Adds a vehicle |
