@@ -13,7 +13,7 @@ import { canAccessAdminPortal } from "@/lib/access";
 import { COE_DOCUMENT_MIMES } from "@/lib/hrdo";
 import { all } from "./db";
 import { requireViewer } from "./auth";
-import { getPermissionSlip } from "./permission";
+import { loadPermission } from "./permission";
 
 const PAGE_SIZE = 24;
 
@@ -240,7 +240,7 @@ export async function getAdminReceiptPreview(input: unknown): Promise<AdminRecei
     };
   }
 
-  const slip = await getPermissionSlip(data.id);
+  const slip = await loadPermission(data.id);
   if (!slip || slip.status !== "approved") throw new AppError("Receipt not found.");
   const rows = await all<PermissionReceiptFileRow[]>(
     "SELECT status, receipt_image FROM permission_slips WHERE id = ? AND status = 'approved'",

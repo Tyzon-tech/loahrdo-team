@@ -55,7 +55,11 @@ export async function verifyPassword(value: string, stored: string): Promise<boo
         error ? reject(error) : resolve(key),
       );
     });
-    return actual.length === expected.length && timingSafeEqual(actual, expected);
+    return (
+      stored !== DUMMY_HASH &&
+      actual.length === expected.length &&
+      timingSafeEqual(actual, expected)
+    );
   } catch {
     return false;
   }

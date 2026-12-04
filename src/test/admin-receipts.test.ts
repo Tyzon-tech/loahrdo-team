@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RowDataPacket } from "mysql2/promise";
 import { all } from "@/server/db";
 import { requireViewer } from "@/server/auth";
-import { getPermissionSlip, type PermissionSlip } from "@/server/permission";
+import { loadPermission, type PermissionSlip } from "@/server/permission";
 import {
   bulkDownloadAdminReceipts,
   getAdminReceiptPreview,
@@ -12,7 +12,7 @@ import type { Viewer } from "@/lib/types";
 
 vi.mock("@/server/db", () => ({ all: vi.fn() }));
 vi.mock("@/server/auth", () => ({ requireViewer: vi.fn() }));
-vi.mock("@/server/permission", () => ({ getPermissionSlip: vi.fn() }));
+vi.mock("@/server/permission", () => ({ loadPermission: vi.fn() }));
 
 function viewer(role: Viewer["role"], isSuperAdmin = false): Viewer {
   return {
@@ -243,7 +243,7 @@ describe("Admin receipts", () => {
       approvedAt: "2026-11-13T08:00:00Z",
       history: [],
     };
-    vi.mocked(getPermissionSlip).mockResolvedValue(slip);
+    vi.mocked(loadPermission).mockResolvedValue(slip);
 
     await expect(
       getAdminReceiptPreview({ system: "permission_slip", id: slip.id }),
@@ -273,7 +273,7 @@ describe("Admin receipts", () => {
       approvedAt: "2026-11-13T08:00:00Z",
       history: [],
     };
-    vi.mocked(getPermissionSlip).mockResolvedValue(slip);
+    vi.mocked(loadPermission).mockResolvedValue(slip);
 
     await expect(
       getAdminReceiptPreview({ system: "permission_slip", id: slip.id }),

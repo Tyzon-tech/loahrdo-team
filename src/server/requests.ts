@@ -745,9 +745,7 @@ export async function rejectRequest(input: unknown): Promise<{ status: Status }>
       conn,
     );
     await insertHistory(conn, updated.id, updated.history.slice(request.history.length));
-    const primaryNotifications = await routeMainSignatory(conn, out.emails, updated, ctx, "review");
-    const notifications = await notifyAssistant(conn, primaryNotifications, updated, ctx, "review");
-    await insertNotifications(conn, notifications);
+    await insertNotifications(conn, out.emails);
 
     return {
       status: updated.status,
@@ -1032,8 +1030,8 @@ export async function addVehicle(input: unknown): Promise<Vehicle> {
 
 export async function deleteVehicle(input: unknown) {
   const viewer = await requireTransportViewer();
-  if (viewer.role !== "admin" && !viewer.isSuperAdmin) {
-    throw new AppError("Only administrators can delete vehicles.");
+  if (!canManageVehicles(viewer.role, viewer.isSuperAdmin)) {
+    throw new AppError("Only Transport Services can delete vehicles.");
   }
   const { id } = parseInput(deleteVehicleSchema, input);
 
@@ -1050,8 +1048,8 @@ export async function deleteVehicle(input: unknown) {
 
 export async function updateVehicle(input: unknown) {
   const viewer = await requireTransportViewer();
-  if (viewer.role !== "admin" && !viewer.isSuperAdmin) {
-    throw new AppError("Only administrators can edit vehicles.");
+  if (!canManageVehicles(viewer.role, viewer.isSuperAdmin)) {
+    throw new AppError("Only Transport Services can edit vehicles.");
   }
   const data = parseInput(updateVehicleSchema, input);
 

@@ -322,11 +322,8 @@ function CoeRequestPage() {
       setSubjectDob("");
       setEmploymentEndDate("");
       setCurrentlyEmployed(false);
-      setDescriptionOptions([]);
-      setDescriptionDetails({});
-      setCustomDescription("");
       setPrivacyChecked(false);
-      setRequestorType(null);
+      setRequestorType(initialRequestor);
       await queryClient.invalidateQueries({ queryKey: ["coe"] });
     },
   });
@@ -377,7 +374,7 @@ function CoeRequestPage() {
                 onClick={() => {
                   submit.reset();
                   setSubmissionSummary(null);
-                  setCurrentStep(0);
+                  setCurrentStep(typeLocked ? 1 : 0);
                 }}
               >
                 Submit another request
@@ -1328,14 +1325,6 @@ function CoeRequestPage() {
                         to the processing of this data for verification/certification purposes.
                       </span>
                     </label>
-                  </div>
-                </Section>
-
-                <Section title="Notice">
-                  <div className="coe-confirmation">
-                    <p>
-                      <strong>Important Notice:</strong>
-                    </p>
                   </div>
                 </Section>
 

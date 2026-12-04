@@ -6,7 +6,6 @@ import { listLeaves } from "@/server/leaves";
 vi.mock("@/server/db", () => ({ all: vi.fn(), run: vi.fn(), withTransaction: vi.fn() }));
 vi.mock("@/server/attendance-auth", () => ({ requireAttendanceSession: vi.fn() }));
 vi.mock("@/server/attendance", () => ({ authenticateSheetsWebhook: vi.fn() }));
-vi.mock("@/server/gmail", () => ({ sendLeaveEmail: vi.fn() }));
 
 const user = {
   id: "11111111-1111-4111-8111-111111111111",

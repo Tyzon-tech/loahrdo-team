@@ -11,20 +11,6 @@ export const listMyAttendance = getMyAttendance;
 export async function listAttendanceAdmin(_input?: unknown) {
   return getAttendanceAdmin();
 }
-export async function syncStaffGroup(_input: unknown): Promise<never> {
-  throw new AppError(
-    "Run syncAllStaffGroupsNow in Apps Script. Trackers push snapshots every 15 minutes.",
-  );
-}
-export async function saveAttendanceMapping(_input: unknown): Promise<never> {
-  throw new AppError("Use the HRDO claim approval queue to assign an exact sheet row.");
-}
-export async function createAttendanceFlag(_input: unknown): Promise<never> {
-  throw new AppError("Refresh attendance and use Acknowledge / Explain on the current incident.");
-}
-export async function resolveAttendanceFlag(_input: unknown): Promise<never> {
-  throw new AppError("Employee explanations are available in the HRDO attendance panel.");
-}
 
 export async function listDirectorAttendance(input: unknown) {
   const current = await attendanceViewer();
@@ -64,13 +50,6 @@ export async function listDirectorAttendance(input: unknown) {
   return { logs, balances, notifications };
 }
 
-export async function listAttendanceNotifications() {
-  const current = await requireAttendanceEmployee();
-  return all<RowDataPacket[]>(
-    "SELECT id, event_type, heading, body, read_at, created_at FROM attendance_notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 100",
-    [current.id],
-  );
-}
 export async function markAttendanceNotificationRead(input: unknown) {
   const current = await requireAttendanceEmployee();
   const result = await run(

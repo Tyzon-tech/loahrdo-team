@@ -1,11 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
-import {
-  deleteCookie,
-  getCookie,
-  getRequestHeader,
-  getRequestIP,
-  setCookie,
-} from "@tanstack/react-start/server";
+import { deleteCookie, getCookie, getRequestIP, setCookie } from "@tanstack/react-start/server";
 import type { RowDataPacket } from "mysql2/promise";
 import type { Role } from "@/lib/types";
 import { assertAccountReady } from "@/lib/account-readiness";
@@ -20,7 +13,6 @@ import { canAccessAdminPortal } from "@/lib/access";
 import { assertOtherSystemUser } from "../account-scope";
 import { changePasswordSchema, loginSchema, normaliseEmail, profileSchema } from "@/lib/validation";
 import { AppError, parseInput } from "@/lib/errors";
-import { encryptedCookieRequired } from "../env";
 import { all, run, withTransaction } from "../db";
 import { DUMMY_HASH, hashPassword, verifyPassword } from "../password";
 import {
@@ -29,21 +21,21 @@ import {
   linkUserProfile,
   recordLinkedFailure,
 } from "../identity";
+import { checkIpRateLimit } from "../rate-limit";
+import {
+  LOCK_MINUTES,
+  MAX_FAILED_ATTEMPTS,
+  SESSION_HOURS,
+  createPortalSession,
+  lockError,
+  logoutPortalSession,
+  readSessionToken,
+  sessionCookieOptions,
+  sha256,
+  touchPortalSession,
+} from "../session-store";
 
-function sessionCookieName() {
-  return "loa_permission_session";
-}
-
-function sessionHours() {
-  return 8;
-}
-
-function sessionSeconds() {
-  return sessionHours() * 3600;
-}
-
-const MAX_FAILED_ATTEMPTS = 5;
-const LOCK_MINUTES = 15;
+const PERMISSION_SESSION_COOKIE = "loa_permission_session";
 
 interface AccountRow extends RowDataPacket {
   id: string;
@@ -60,40 +52,6 @@ interface AccountRow extends RowDataPacket {
   lock_minutes?: number | null;
 }
 
-const loginAttempts = new Map<string, { count: number; resetAt: number }>();
-
-function isLocalEnvironmentIp(ip: string | null | undefined) {
-  if (!ip || ip === "unknown") return true;
-  return (
-    ["127.0.0.1", "::1"].includes(ip) ||
-    ip.startsWith("10.") ||
-    ip.startsWith("192.168.") ||
-    ip.startsWith("172.")
-  );
-}
-
-function checkIpRateLimit(ip: string) {
-  if (isLocalEnvironmentIp(ip) || process.env["NODE_ENV"] !== "production") {
-    return;
-  }
-
-  const now = Date.now();
-  const entry = loginAttempts.get(ip);
-  if (!entry || entry.resetAt < now) {
-    loginAttempts.set(ip, { count: 1, resetAt: now + 10 * 60_000 });
-    if (loginAttempts.size > 5000) loginAttempts.clear();
-    return;
-  }
-  entry.count += 1;
-  if (entry.count > 60) {
-    throw new AppError("Too many sign-in attempts. Please wait a few minutes and try again.");
-  }
-}
-
-function sha256(value: string) {
-  return createHash("sha256").update(value).digest("hex");
-}
-
 async function isCentralAdmin(email: string): Promise<boolean> {
   const rows = await all<Array<RowDataPacket & { role: Role; is_super_admin: number }>>(
     "SELECT role, is_super_admin FROM users WHERE email = ? LIMIT 1",
@@ -102,56 +60,22 @@ async function isCentralAdmin(email: string): Promise<boolean> {
   return Boolean(rows[0] && canAccessAdminPortal(rows[0].role, Boolean(rows[0].is_super_admin)));
 }
 
-function cookieOptions(maxAge: number) {
-  return {
-    httpOnly: true,
-    sameSite: "lax" as const,
-    secure: encryptedCookieRequired(),
-    path: "/",
-    maxAge,
-  };
-}
-
-function lockError(row: { lock_minutes?: number | null }) {
-  const minutes = Math.max(1, Number(row.lock_minutes ?? LOCK_MINUTES));
-  return new AppError(
-    `Too many failed sign-in attempts. Try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`,
-  );
-}
-
 async function startSession(userId: string) {
   await assertOtherSystemUser(userId);
-  const cookieName = sessionCookieName();
-  const previous = getCookie(cookieName);
-  if (previous) {
-    await run("DELETE FROM permission_sessions WHERE token_hash = ?", [sha256(previous)]);
-  }
-
-  const token = randomBytes(32).toString("base64url");
-  const userAgent = (getRequestHeader("user-agent") ?? "").slice(0, 255);
-  await run(
-    `INSERT INTO permission_sessions (id, user_id, token_hash, user_agent, expires_at)
-     VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL ? HOUR))`,
-    [randomUUID(), userId, sha256(token), userAgent, sessionHours()],
+  const { token, maxAge } = await createPortalSession(
+    "permission_sessions",
+    PERMISSION_SESSION_COOKIE,
+    userId,
   );
-  await run("DELETE FROM permission_sessions WHERE expires_at < DATE_SUB(NOW(), INTERVAL 7 DAY)");
-  setCookie(cookieName, token, cookieOptions(sessionSeconds()));
-}
-
-function clearSessionCookie() {
-  deleteCookie(sessionCookieName(), { path: "/" });
+  setCookie(PERMISSION_SESSION_COOKIE, token, sessionCookieOptions(maxAge));
 }
 
 export async function permissionViewer(): Promise<PermissionViewer | null> {
   const mainViewer = await viewer();
   if (mainViewer && canAccessAdminPortal(mainViewer.role, mainViewer.isSuperAdmin)) return null;
 
-  const cookieName = sessionCookieName();
-  const token = getCookie(cookieName);
-  if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
-    if (token) clearSessionCookie();
-    return null;
-  }
+  const token = readSessionToken(PERMISSION_SESSION_COOKIE);
+  if (!token) return null;
   const hash = sha256(token);
   const rows = await all<AccountRow[]>(
     `SELECT u.id, u.name, u.email, u.role, u.department, u.must_change_password, u.is_super_admin,
@@ -170,20 +94,12 @@ export async function permissionViewer(): Promise<PermissionViewer | null> {
   );
   const row = rows[0];
   if (!row) {
-    clearSessionCookie();
+    deleteCookie(PERMISSION_SESSION_COOKIE, { path: "/" });
     return null;
   }
   if (canAccessAdminPortal(row.role, Boolean(row.is_super_admin))) return null;
 
-  await run(
-    `UPDATE permission_sessions
-     SET last_seen_at = NOW(),
-         expires_at = IF(expires_at < DATE_ADD(NOW(), INTERVAL 2 HOUR), DATE_ADD(NOW(), INTERVAL ? HOUR), expires_at)
-     WHERE token_hash = ?
-       AND last_seen_at < DATE_SUB(NOW(), INTERVAL 1 MINUTE)`,
-    [sessionHours(), hash],
-  );
-  setCookie(cookieName, token, cookieOptions(sessionSeconds()));
+  await touchPortalSession("permission_sessions", PERMISSION_SESSION_COOKIE, token, hash);
   return {
     id: row.id,
     name: row.name,
@@ -215,7 +131,7 @@ export async function requirePermissionViewer(): Promise<PermissionViewer> {
 export async function permissionUpdateProfile(input: unknown): Promise<PermissionViewer> {
   const current = await requirePermissionSession();
   const data = parseInput(profileSchema, input);
-  const token = getCookie(sessionCookieName());
+  const token = getCookie(PERMISSION_SESSION_COOKIE);
 
   await withTransaction(async (conn) => {
     await run(
@@ -240,7 +156,7 @@ export async function permissionUpdateProfile(input: unknown): Promise<Permissio
        SET last_seen_at = NOW(),
            expires_at = DATE_ADD(NOW(), INTERVAL ? HOUR)
        WHERE token_hash = ?`,
-      [sessionHours(), hash],
+      [SESSION_HOURS, hash],
     );
   }
 
@@ -267,7 +183,7 @@ export async function permissionChangePassword(input: unknown): Promise<{ ok: tr
   }
 
   const passwordHash = await hashPassword(data.newPassword);
-  const token = getCookie(sessionCookieName());
+  const token = getCookie(PERMISSION_SESSION_COOKIE);
   await withTransaction(async (conn) => {
     await run(
       "UPDATE users SET password_hash = ?, must_change_password = 0, failed_attempts = 0, locked_until = NULL WHERE id = ?",
@@ -357,8 +273,6 @@ export async function permissionLogin(input: unknown): Promise<{ role: Permissio
 }
 
 export async function permissionLogout(): Promise<{ ok: true }> {
-  const token = getCookie(sessionCookieName());
-  if (token) await run("DELETE FROM permission_sessions WHERE token_hash = ?", [sha256(token)]);
-  clearSessionCookie();
+  await logoutPortalSession("permission_sessions", PERMISSION_SESSION_COOKIE);
   return { ok: true };
 }

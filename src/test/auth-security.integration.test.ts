@@ -16,7 +16,6 @@ import { resetHrdoProcessorPassword } from "@/server/hrdo/admin";
 import { submitPermissionSlip } from "@/server/permission";
 import { submitCoeRequest } from "@/server/hrdo/coe";
 import { coeProcessingDeadline } from "@/lib/hrdo";
-import { sendPermissionSlipEmail } from "@/server/gmail";
 import { hashPassword } from "@/server/password";
 
 vi.mock("@tanstack/react-start/server", () => ({
@@ -37,7 +36,6 @@ vi.mock("@/server/env", async (importOriginal) => ({
 vi.mock("@/server/gmail", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/gmail")>()),
   sendTemporaryPasswordEmail: vi.fn().mockResolvedValue({ sent: true }),
-  sendPermissionSlipEmail: vi.fn().mockResolvedValue({ sent: true, delivered: 1, failed: 0 }),
 }));
 
 const safe =
@@ -240,7 +238,6 @@ describe.skipIf(!safe)("cross-system credential security against isolated MySQL"
       expect(
         await all("SELECT id FROM permission_slips WHERE employee_id = ?", [employee.id]),
       ).toHaveLength(0);
-      expect(sendPermissionSlipEmail).not.toHaveBeenCalled();
     } finally {
       await run("DROP TRIGGER test_permission_history_failure");
     }

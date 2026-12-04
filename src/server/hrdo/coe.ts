@@ -139,8 +139,9 @@ const templateSchema = z.object({
   includeCompensation: z.boolean().default(false),
 });
 
-const resubmitSchema = submitSchema.extend({
+const resubmitSchema = submitSchema.omit({ requestorType: true }).extend({
   id: z.string().uuid("Invalid request reference."),
+  requestorType: submitSchema.shape.requestorType.optional(),
   department: z
     .string()
     .trim()
@@ -505,18 +506,6 @@ export async function resubmitCoeRequest(input: unknown): Promise<CoeRequest> {
   return loadRequest(data.id);
 }
 
-export async function listMyCoeRequests(): Promise<CoeRequest[]> {
-  const viewer = await requireHrdoViewer();
-  const rows = await all<CoeRow[]>(
-    `SELECT ${SELECT_COLUMNS} FROM hrdo_coe_requests c
-     WHERE c.employee_id = ?
-     ORDER BY ${ORDER_PENDING_FIRST}
-     LIMIT 100`,
-    [viewer.id],
-  );
-  return rows.map((row) => mapRow(row));
-}
-
 export async function listAllCoeRequests(): Promise<CoeRequest[]> {
   const viewer = await requireHrdoViewer();
   requireStaff(viewer);
@@ -673,41 +662,6 @@ export async function markCoeViewed(input: unknown): Promise<CoeRequest> {
       viewer,
       "viewed",
       "Request viewed by HRDO; status is under review in the portal.",
-    );
-  });
-
-  return loadRequest(data.id);
-}
-
-export async function verifyCoeRequest(input: unknown): Promise<CoeRequest> {
-  const viewer = await requireHrdoViewer();
-  requireStaff(viewer);
-  const data = parseInput(idSchema, input);
-
-  await withTransaction(async (conn) => {
-    const row = await loadRow(data.id, conn, true);
-    if (row.status !== "pending" && row.status !== "under_review") {
-      throw new AppError("Only new or under-review requests can be verified.");
-    }
-    if (row.verified_at) {
-      throw new AppError(
-        `This request has already been verified by ${row.verified_by_name || "HRDO staff"}. Duplicate verification is not allowed.`,
-      );
-    }
-    await run(
-      `UPDATE hrdo_coe_requests
-       SET status = 'under_review', verified_at = NOW(), verified_by_name = ?,
-           processed_by_id = ?, processed_by_name = ?, updated_at = NOW()
-       WHERE id = ?`,
-      [viewer.name, viewer.id, viewer.name, data.id],
-      conn,
-    );
-    await addHistory(
-      conn,
-      data.id,
-      viewer,
-      "verified",
-      "Employee information verified against official HR records.",
     );
   });
 
@@ -1042,10 +996,6 @@ export async function sendCoeTemplate(input: unknown) {
   form.set("file", new File([new Uint8Array(content)], fileName, { type: mime }));
   await uploadCoeDocument(form);
   return { ok: true as const };
-}
-
-export async function uploadCoeManualDelivery(input: unknown): Promise<CoeRequest> {
-  return uploadCoeDocument(input);
 }
 
 export async function uploadCoeDocument(input: unknown): Promise<CoeRequest> {

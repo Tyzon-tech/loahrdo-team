@@ -64,9 +64,21 @@ const PRIVATE_PREFIXES = [
   "/notifications",
   "/profile",
   "/change-password",
+  "/complete-profile",
+  "/forgot-password",
   "/print",
   "/login",
   "/register",
+  "/admin",
+  "/director",
+  "/receipts",
+  "/trip-archive",
+  "/phone-directory",
+  "/hrdo",
+  "/leaves",
+  "/permission-slips",
+  "/api",
+  "/_serverFn",
 ];
 
 function isPrivatePath(pathname: string) {

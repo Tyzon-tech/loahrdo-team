@@ -1,18 +1,5 @@
-import {
-  createHash,
-  createHmac,
-  randomBytes,
-  randomInt,
-  randomUUID,
-  timingSafeEqual,
-} from "node:crypto";
-import {
-  deleteCookie,
-  getCookie,
-  getRequestHeader,
-  getRequestIP,
-  setCookie,
-} from "@tanstack/react-start/server";
+import { randomInt, randomUUID } from "node:crypto";
+import { deleteCookie, getCookie, getRequestIP, setCookie } from "@tanstack/react-start/server";
 import type { RowDataPacket } from "mysql2/promise";
 import { assertAccountReady } from "@/lib/account-readiness";
 import { consumeRecoveryCode } from "../password-recovery";
@@ -28,35 +15,29 @@ import {
   loginSchema,
   namePartsSchema,
   normaliseEmail,
-  passwordIssues,
   profileSchema,
-  registrationOtpSchema,
-  registerSchema,
   passwordRecoveryRequestSchema,
   passwordRecoverySchema,
 } from "@/lib/validation";
-import { encryptedCookieRequired, serverEnv, serverEnvOptional } from "../env";
 import { all, run, withTransaction } from "../db";
-import { AppError, isDuplicateKey, parseInput } from "@/lib/errors";
+import { AppError, parseInput } from "@/lib/errors";
 import { DUMMY_HASH, hashPassword, verifyPassword } from "../password";
 import { sendRegistrationOtpEmail } from "../gmail";
-function sessionCookieName() {
-  return "loa_hrdo_session";
-}
-export function hrdoSessionCookieName() {
-  return sessionCookieName();
-}
-function sessionHours() {
-  return 8;
-}
-function sessionSeconds() {
-  return sessionHours() * 3600;
-}
-const MAX_FAILED_ATTEMPTS = 5;
-const LOCK_MINUTES = 15;
-const REGISTRATION_OTP_MINUTES = 10;
+import { checkIpRateLimit } from "../rate-limit";
+import {
+  LOCK_MINUTES,
+  MAX_FAILED_ATTEMPTS,
+  createPortalSession,
+  lockError,
+  logoutPortalSession,
+  readSessionToken,
+  sessionCookieOptions,
+  sha256,
+  touchPortalSession,
+} from "../session-store";
+
+const HRDO_SESSION_COOKIE = "loa_hrdo_session";
 const REGISTRATION_OTP_RESEND_SECONDS = 60;
-const REGISTRATION_OTP_MAX_ATTEMPTS = 5;
 const PASSWORD_RECOVERY_MINUTES = 10;
 
 interface HrdoUserRow extends RowDataPacket {
@@ -71,40 +52,6 @@ interface HrdoUserRow extends RowDataPacket {
   is_super_admin?: number;
   is_locked?: number;
   lock_minutes?: number | null;
-}
-
-const loginAttempts = new Map<string, { count: number; resetAt: number }>();
-
-function isLocalEnvironmentIp(ip: string | null | undefined) {
-  if (!ip || ip === "unknown") return true;
-  return (
-    ["127.0.0.1", "::1"].includes(ip) ||
-    ip.startsWith("10.") ||
-    ip.startsWith("192.168.") ||
-    ip.startsWith("172.")
-  );
-}
-
-function checkIpRateLimit(ip: string) {
-  if (isLocalEnvironmentIp(ip) || process.env["NODE_ENV"] !== "production") {
-    return;
-  }
-
-  const now = Date.now();
-  const entry = loginAttempts.get(ip);
-  if (!entry || entry.resetAt < now) {
-    loginAttempts.set(ip, { count: 1, resetAt: now + 10 * 60_000 });
-    if (loginAttempts.size > 5000) loginAttempts.clear();
-    return;
-  }
-  entry.count += 1;
-  if (entry.count > 60) {
-    throw new AppError("Too many sign-in attempts. Please wait a few minutes and try again.");
-  }
-}
-
-function sha256(value: string) {
-  return createHash("sha256").update(value).digest("hex");
 }
 
 async function isCentralAdmin(email: string): Promise<boolean> {
@@ -135,16 +82,6 @@ function mapViewer(row: HrdoUserRow): HrdoViewer {
   };
 }
 
-function cookieOptions(maxAge: number) {
-  return {
-    httpOnly: true,
-    sameSite: "lax" as const,
-    secure: encryptedCookieRequired(),
-    path: "/",
-    maxAge,
-  };
-}
-
 export async function hrdoCreateSession(userId: string) {
   const account = await all<Array<RowDataPacket & { email: string }>>(
     "SELECT email FROM hrdo_users WHERE id = ? LIMIT 1",
@@ -152,21 +89,7 @@ export async function hrdoCreateSession(userId: string) {
   );
   if (!account[0]) throw new AppError("Account was not found.");
   await assertOtherSystemEmail(account[0].email);
-  const cookieName = sessionCookieName();
-  const previous = getCookie(cookieName);
-  if (previous) {
-    await run("DELETE FROM hrdo_sessions WHERE token_hash = ?", [sha256(previous)]);
-  }
-
-  const token = randomBytes(32).toString("base64url");
-  const userAgent = (getRequestHeader("user-agent") ?? "").slice(0, 255);
-  await run(
-    `INSERT INTO hrdo_sessions (id, user_id, token_hash, user_agent, expires_at)
-     VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL ? HOUR))`,
-    [randomUUID(), userId, sha256(token), userAgent, sessionHours()],
-  );
-  await run("DELETE FROM hrdo_sessions WHERE expires_at < DATE_SUB(NOW(), INTERVAL 7 DAY)");
-  return { token, maxAge: sessionSeconds() };
+  return createPortalSession("hrdo_sessions", HRDO_SESSION_COOKIE, userId);
 }
 
 export interface HrdoGoogleSignInAccount {
@@ -252,37 +175,16 @@ export async function ensureHrdoGoogleAccount(
 }
 
 async function startSession(userId: string) {
-  const cookieName = sessionCookieName();
-  const previous = getCookie(cookieName);
-  if (previous) {
-    await run("DELETE FROM hrdo_sessions WHERE token_hash = ?", [sha256(previous)]);
-  }
-
-  const token = randomBytes(32).toString("base64url");
-  const userAgent = (getRequestHeader("user-agent") ?? "").slice(0, 255);
-  await run(
-    `INSERT INTO hrdo_sessions (id, user_id, token_hash, user_agent, expires_at)
-     VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL ? HOUR))`,
-    [randomUUID(), userId, sha256(token), userAgent, sessionHours()],
-  );
-  await run("DELETE FROM hrdo_sessions WHERE expires_at < DATE_SUB(NOW(), INTERVAL 7 DAY)");
-  setCookie(cookieName, token, cookieOptions(sessionSeconds()));
-}
-
-function clearSessionCookie() {
-  deleteCookie(sessionCookieName(), { path: "/" });
+  const { token, maxAge } = await createPortalSession("hrdo_sessions", HRDO_SESSION_COOKIE, userId);
+  setCookie(HRDO_SESSION_COOKIE, token, sessionCookieOptions(maxAge));
 }
 
 export async function hrdoViewer(): Promise<HrdoViewer | null> {
   const mainViewer = await viewer();
   if (mainViewer && canAccessAdminPortal(mainViewer.role, mainViewer.isSuperAdmin)) return null;
 
-  const cookieName = sessionCookieName();
-  const token = getCookie(cookieName);
-  if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
-    if (token) clearSessionCookie();
-    return null;
-  }
+  const token = readSessionToken(HRDO_SESSION_COOKIE);
+  if (!token) return null;
   const hash = sha256(token);
   const rows = await all<HrdoUserRow[]>(
     `SELECT u.id, u.name, u.email, u.role, u.is_external, u.department, u.must_change_password,
@@ -297,20 +199,12 @@ export async function hrdoViewer(): Promise<HrdoViewer | null> {
   );
   const row = rows[0];
   if (!row) {
-    clearSessionCookie();
+    deleteCookie(HRDO_SESSION_COOKIE, { path: "/" });
     return null;
   }
   if (await isCentralAdmin(row.email)) return null;
 
-  await run(
-    `UPDATE hrdo_sessions
-     SET last_seen_at = NOW(),
-         expires_at = IF(expires_at < DATE_ADD(NOW(), INTERVAL 2 HOUR), DATE_ADD(NOW(), INTERVAL ? HOUR), expires_at)
-     WHERE token_hash = ?
-       AND last_seen_at < DATE_SUB(NOW(), INTERVAL 1 MINUTE)`,
-    [sessionHours(), hash],
-  );
-  setCookie(cookieName, token, cookieOptions(sessionSeconds()));
+  await touchPortalSession("hrdo_sessions", HRDO_SESSION_COOKIE, token, hash);
   return mapViewer(row);
 }
 
@@ -370,12 +264,7 @@ export async function hrdoLogin(input: unknown): Promise<{ mustChangePassword: b
       throw invalid;
     }
 
-    if (requisitioner.is_locked) {
-      const minutes = Math.max(1, Number(requisitioner.lock_minutes ?? LOCK_MINUTES));
-      throw new AppError(
-        `Too many failed sign-in attempts. Try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`,
-      );
-    }
+    if (requisitioner.is_locked) throw lockError(requisitioner);
 
     if (!(await verifyPassword(data.password, requisitioner.password_hash))) {
       await run(
@@ -409,12 +298,7 @@ export async function hrdoLogin(input: unknown): Promise<{ mustChangePassword: b
   }
 
   if (!user) throw new AppError("We couldn't sign you in. Please try again.");
-  if (user.is_locked) {
-    const minutes = Math.max(1, Number(user.lock_minutes ?? LOCK_MINUTES));
-    throw new AppError(
-      `Too many failed sign-in attempts. Try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`,
-    );
-  }
+  if (user.is_locked) throw lockError(user);
 
   const valid = await verifyPassword(data.password, user.password_hash);
   if (!valid) {
@@ -491,7 +375,7 @@ export async function requestHrdoPasswordRecovery(input: unknown): Promise<{ sen
       user.name,
       user.department,
       user.password_hash,
-      createHash("sha256").update(code).digest("hex"),
+      sha256(code),
       randomUUID(),
       PASSWORD_RECOVERY_MINUTES,
       PASSWORD_RECOVERY_MINUTES,
@@ -533,197 +417,8 @@ export async function resetHrdoPasswordWithRecoveryCode(input: unknown): Promise
   return { reset: true };
 }
 
-interface HrdoRegistrationOtpRow extends RowDataPacket {
-  name: string;
-  department: string;
-  password_hash: string;
-  code_hash: string;
-  send_nonce: string;
-  attempts: number;
-  seconds_since_sent: number;
-  expired: number;
-}
-
-function registrationOtpHash(email: string, code: string): string {
-  return createHmac("sha256", serverEnv("GOOGLE_CLIENT_SECRET"))
-    .update(`${email}:${code}`)
-    .digest("hex");
-}
-
-export async function hrdoRequestRegistrationOtp(input: unknown): Promise<{ sent: true }> {
-  const data = parseInput(registerSchema, input);
-  const email = normaliseEmail(data.email);
-
-  if (
-    !serverEnvOptional("GOOGLE_CLIENT_ID") ||
-    !serverEnvOptional("GOOGLE_CLIENT_SECRET") ||
-    !serverEnvOptional("GOOGLE_REFRESH_TOKEN") ||
-    !serverEnvOptional("GOOGLE_SENDER_EMAIL")
-  ) {
-    throw new AppError(
-      "Email verification is not connected yet. Please contact the HRDO desk for assistance.",
-    );
-  }
-
-  if (!institutionalEmailAllowed(email)) {
-    throw new AppError("Use your official Lyceum of Alabang email address.", {
-      email: "Use your official @lyceumalabang.edu.ph email address.",
-    });
-  }
-
-  const passwordProblem = passwordIssues(data.password)[0];
-  if (passwordProblem) throw new AppError(`Password needs ${passwordProblem}.`);
-
-  const existing = await all<RowDataPacket[]>("SELECT id FROM hrdo_users WHERE email = ? LIMIT 1", [
-    email,
-  ]);
-  if (existing.length) {
-    throw new AppError("An HRDO account with this email already exists. Sign in instead.", {
-      email: "An HRDO account with this email already exists.",
-    });
-  }
-
-  const passwordHash = await hashPassword(data.password);
-  const code = randomInt(0, 1_000_000).toString().padStart(6, "0");
-  const codeHash = registrationOtpHash(email, code);
-  const sendNonce = randomUUID();
-
-  await withTransaction(async (conn) => {
-    await run(
-      `INSERT INTO hrdo_registration_otps
-       (email, name, department, password_hash, code_hash, send_nonce, attempts, last_sent_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, 0, NOW(), DATE_ADD(NOW(), INTERVAL ? MINUTE))
-       ON DUPLICATE KEY UPDATE
-         name = IF(last_sent_at <= DATE_SUB(NOW(), INTERVAL 60 SECOND), VALUES(name), name),
-         department = IF(last_sent_at <= DATE_SUB(NOW(), INTERVAL 60 SECOND), VALUES(department), department),
-         password_hash = IF(last_sent_at <= DATE_SUB(NOW(), INTERVAL 60 SECOND), VALUES(password_hash), password_hash),
-         code_hash = IF(last_sent_at <= DATE_SUB(NOW(), INTERVAL 60 SECOND), VALUES(code_hash), code_hash),
-         send_nonce = IF(last_sent_at <= DATE_SUB(NOW(), INTERVAL 60 SECOND), VALUES(send_nonce), send_nonce),
-         attempts = IF(last_sent_at <= DATE_SUB(NOW(), INTERVAL 60 SECOND), 0, attempts),
-         expires_at = IF(last_sent_at <= DATE_SUB(NOW(), INTERVAL 60 SECOND), VALUES(expires_at), expires_at),
-         last_sent_at = IF(last_sent_at <= DATE_SUB(NOW(), INTERVAL 60 SECOND), NOW(), last_sent_at)`,
-      [email, data.name, "General", passwordHash, codeHash, sendNonce, REGISTRATION_OTP_MINUTES],
-      conn,
-    );
-    const pending = await all<HrdoRegistrationOtpRow[]>(
-      `SELECT send_nonce, TIMESTAMPDIFF(SECOND, last_sent_at, NOW()) AS seconds_since_sent
-         FROM hrdo_registration_otps WHERE email = ?`,
-      [email],
-      conn,
-    );
-    if (pending[0]?.send_nonce !== sendNonce) {
-      const seconds = Number(pending[0]?.seconds_since_sent ?? 0);
-      throw new AppError(
-        `Please wait ${Math.max(1, REGISTRATION_OTP_RESEND_SECONDS - seconds)} seconds before requesting another code.`,
-        { email: "A verification code was just sent to this address." },
-      );
-    }
-  });
-
-  try {
-    await sendRegistrationOtpEmail(email, data.name, code, REGISTRATION_OTP_MINUTES);
-  } catch (error) {
-    await run("DELETE FROM hrdo_registration_otps WHERE email = ? AND code_hash = ?", [
-      email,
-      codeHash,
-    ]);
-    throw error;
-  }
-  return { sent: true };
-}
-
-export async function hrdoVerifyRegistrationOtp(
-  input: unknown,
-): Promise<{ mustChangePassword: boolean }> {
-  const data = parseInput(registrationOtpSchema, input);
-  const email = normaliseEmail(data.email);
-  const candidateHash = registrationOtpHash(email, data.code);
-
-  let registrationError: AppError | undefined;
-  let userId: string | undefined;
-  try {
-    const outcome = await withTransaction(async (conn) => {
-      const rows = await all<HrdoRegistrationOtpRow[]>(
-        `SELECT name, department, password_hash, code_hash, attempts,
-                TIMESTAMPDIFF(SECOND, last_sent_at, NOW()) AS seconds_since_sent,
-                (expires_at <= NOW()) AS expired
-         FROM hrdo_registration_otps WHERE email = ? FOR UPDATE`,
-        [email],
-        conn,
-      );
-      const pending = rows[0];
-      if (!pending) {
-        return new AppError("That verification code is no longer valid. Request a new code.");
-      }
-      if (pending.expired) {
-        await run("DELETE FROM hrdo_registration_otps WHERE email = ?", [email], conn);
-        return new AppError("That verification code has expired. Request a new code.");
-      }
-
-      const expectedHash = Buffer.from(pending.code_hash, "hex");
-      const suppliedHash = Buffer.from(candidateHash, "hex");
-      if (
-        expectedHash.length !== suppliedHash.length ||
-        !timingSafeEqual(expectedHash, suppliedHash)
-      ) {
-        const attempts = Number(pending.attempts) + 1;
-        if (attempts >= REGISTRATION_OTP_MAX_ATTEMPTS) {
-          await run("DELETE FROM hrdo_registration_otps WHERE email = ?", [email], conn);
-          return new AppError("Too many incorrect codes. Request a new verification code.");
-        }
-        await run(
-          "UPDATE hrdo_registration_otps SET attempts = ? WHERE email = ?",
-          [attempts, email],
-          conn,
-        );
-        return new AppError(
-          `That code is incorrect. ${REGISTRATION_OTP_MAX_ATTEMPTS - attempts} attempts remaining.`,
-          { code: "Check the code and try again." },
-        );
-      }
-
-      const existing = await all<RowDataPacket[]>(
-        "SELECT id FROM hrdo_users WHERE email = ? LIMIT 1",
-        [email],
-        conn,
-      );
-      if (existing.length) {
-        await run("DELETE FROM hrdo_registration_otps WHERE email = ?", [email], conn);
-        return new AppError("An HRDO account with this email already exists. Sign in instead.", {
-          email: "An HRDO account with this email already exists.",
-        });
-      }
-
-      userId = randomUUID();
-      await run(
-        `INSERT INTO hrdo_users (id, name, email, password_hash, role, department, must_change_password)
-         VALUES (?, ?, ?, ?, 'employee', ?, 0)`,
-        [userId, pending.name, email, pending.password_hash, pending.department],
-        conn,
-      );
-      await run("DELETE FROM hrdo_registration_otps WHERE email = ?", [email], conn);
-      return null;
-    });
-    registrationError = outcome ?? undefined;
-  } catch (error) {
-    if (isDuplicateKey(error)) {
-      throw new AppError("An HRDO account with this email already exists. Sign in instead.", {
-        email: "An HRDO account with this email already exists.",
-      });
-    }
-    throw error;
-  }
-
-  if (registrationError) throw registrationError;
-  if (!userId) throw new AppError("We couldn't finish creating your account. Please try again.");
-  await startSession(userId);
-  return { mustChangePassword: false };
-}
-
 export async function hrdoLogout(): Promise<{ ok: true }> {
-  const token = getCookie(sessionCookieName());
-  if (token) await run("DELETE FROM hrdo_sessions WHERE token_hash = ?", [sha256(token)]);
-  clearSessionCookie();
+  await logoutPortalSession("hrdo_sessions", HRDO_SESSION_COOKIE);
   return { ok: true };
 }
 
@@ -747,7 +442,7 @@ export async function hrdoChangePassword(input: unknown): Promise<{ ok: true }> 
     });
   }
 
-  const token = getCookie(sessionCookieName());
+  const token = getCookie(HRDO_SESSION_COOKIE);
   const passwordHash = await hashPassword(data.newPassword);
   await withTransaction(async (conn) => {
     await run(

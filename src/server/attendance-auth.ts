@@ -1,5 +1,5 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { deleteCookie, getCookie, getRequestHeader, setCookie } from "@tanstack/react-start/server";
+import { randomUUID } from "node:crypto";
+import { deleteCookie, getCookie, setCookie } from "@tanstack/react-start/server";
 import type { RowDataPacket } from "mysql2/promise";
 import type { Viewer, Role } from "@/lib/types";
 import type { AttendanceViewer } from "@/lib/attendance-access";
@@ -11,19 +11,17 @@ import { changePasswordSchema, loginSchema } from "@/lib/validation";
 import { z } from "zod";
 import { HRDO_BOOTSTRAP_ADMIN_EMAIL } from "@/lib/hrdo";
 import { all, run, withTransaction } from "./db";
-import { encryptedCookieRequired } from "./env";
 import { DUMMY_HASH } from "./password";
+import {
+  createPortalSession,
+  logoutPortalSession,
+  readSessionToken,
+  sessionCookieOptions,
+  sha256,
+  touchPortalSession,
+} from "./session-store";
 
 export const ATTENDANCE_SESSION_COOKIE = "loa_attendance_session";
-const HOURS = 8;
-const hash = (value: string) => createHash("sha256").update(value).digest("hex");
-const cookieOptions = () => ({
-  path: "/",
-  httpOnly: true,
-  sameSite: "lax" as const,
-  secure: encryptedCookieRequired() || getRequestHeader("x-forwarded-proto") === "https",
-  maxAge: HOURS * 3600,
-});
 interface AttendanceAccount extends RowDataPacket {
   id: string;
   name: string;
@@ -72,30 +70,28 @@ function mapAttendanceViewer(row: AttendanceAccount): AttendanceViewer | null {
 }
 
 export async function attendanceViewer(): Promise<AttendanceViewer | null> {
-  const token = getCookie(ATTENDANCE_SESSION_COOKIE);
   // Never fall back to the VHTT, COE or Permission Slip cookies.
-  if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
-    if (token) deleteCookie(ATTENDANCE_SESSION_COOKIE, { path: "/" });
-    return null;
-  }
+  const token = readSessionToken(ATTENDANCE_SESSION_COOKIE);
+  if (!token) return null;
+  const tokenHash = sha256(token);
   const rows = await all<AttendanceAccount[]>(
     `${accountQuery}
     JOIN attendance_sessions s ON s.user_id = u.id
     WHERE s.token_hash = ? AND s.expires_at > NOW() LIMIT 1`,
-    [hash(token)],
+    [tokenHash],
   );
   const current = rows[0] ? mapAttendanceViewer(rows[0]) : null;
   if (!current) {
     deleteCookie(ATTENDANCE_SESSION_COOKIE, { path: "/" });
     return null;
   }
-  await run(
-    `UPDATE attendance_sessions SET last_seen_at = NOW(),
-    expires_at = IF(expires_at < DATE_ADD(NOW(), INTERVAL 2 HOUR), DATE_ADD(NOW(), INTERVAL ? HOUR), expires_at)
-    WHERE token_hash = ? AND last_seen_at < DATE_SUB(NOW(), INTERVAL 1 MINUTE)`,
-    [HOURS, hash(token)],
+  await touchPortalSession(
+    "attendance_sessions",
+    ATTENDANCE_SESSION_COOKIE,
+    token,
+    tokenHash,
+    true,
   );
-  setCookie(ATTENDANCE_SESSION_COOKIE, token, cookieOptions());
   return current;
 }
 
@@ -109,26 +105,18 @@ export async function createAttendanceSession(userId: string) {
   const rows = await all<AttendanceAccount[]>(`${accountQuery} WHERE u.id = ? LIMIT 1`, [userId]);
   const current = rows[0] ? mapAttendanceViewer(rows[0]) : null;
   if (!current) throw new AppError("This account cannot access Leave & Attendance.");
-  const old = getCookie(ATTENDANCE_SESSION_COOKIE);
-  if (old) await run("DELETE FROM attendance_sessions WHERE token_hash = ?", [hash(old)]);
-  const token = randomBytes(32).toString("base64url");
-  await run(
-    `INSERT INTO attendance_sessions (id,user_id,token_hash,user_agent,expires_at)
-    VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL ? HOUR))`,
-    [
-      randomUUID(),
-      userId,
-      hash(token),
-      (getRequestHeader("user-agent") ?? "").slice(0, 255),
-      HOURS,
-    ],
+  const { token, maxAge } = await createPortalSession(
+    "attendance_sessions",
+    ATTENDANCE_SESSION_COOKIE,
+    userId,
+    false,
   );
-  return { token, maxAge: HOURS * 3600, user: current };
+  return { token, maxAge, user: current };
 }
 
 async function startAttendanceSession(userId: string) {
-  const { token, user } = await createAttendanceSession(userId);
-  setCookie(ATTENDANCE_SESSION_COOKIE, token, cookieOptions());
+  const { token, maxAge, user } = await createAttendanceSession(userId);
+  setCookie(ATTENDANCE_SESSION_COOKIE, token, sessionCookieOptions(maxAge, true));
   return user;
 }
 
@@ -203,9 +191,7 @@ export async function ensureAttendanceGoogleAccount(email: string, name?: string
 }
 
 export async function attendanceLogout() {
-  const token = getCookie(ATTENDANCE_SESSION_COOKIE);
-  if (token) await run("DELETE FROM attendance_sessions WHERE token_hash = ?", [hash(token)]);
-  deleteCookie(ATTENDANCE_SESSION_COOKIE, { path: "/" });
+  await logoutPortalSession("attendance_sessions", ATTENDANCE_SESSION_COOKIE);
   return { ok: true as const };
 }
 

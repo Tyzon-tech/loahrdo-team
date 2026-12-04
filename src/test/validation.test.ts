@@ -14,6 +14,7 @@ import {
   resetUserPasswordSchema,
   sendTripTicketSchema,
   signatoryAssistantsSchema,
+  todayISO,
   tripArchiveFilterSchema,
 } from "@/lib/validation";
 
@@ -311,5 +312,10 @@ describe("analytics paths", () => {
         tripArchiveFilterSchema.safeParse({ from: "2026-13-45", to: "2026-10-23" }).success,
       ).toBe(false);
     });
+  });
+
+  it("formats todayISO in Asia/Manila regardless of UTC date", () => {
+    expect(todayISO(new Date("2026-12-03T16:30:00.000Z"))).toBe("2026-12-04");
+    expect(todayISO(new Date("2026-12-03T15:59:59.000Z"))).toBe("2026-12-03");
   });
 });

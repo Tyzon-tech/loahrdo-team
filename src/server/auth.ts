@@ -1,18 +1,5 @@
-import {
-  createHash,
-  createHmac,
-  randomBytes,
-  randomInt,
-  randomUUID,
-  timingSafeEqual,
-} from "node:crypto";
-import {
-  deleteCookie,
-  getCookie,
-  getRequestHeader,
-  getRequestIP,
-  setCookie,
-} from "@tanstack/react-start/server";
+import { createHmac, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
+import { deleteCookie, getCookie, getRequestIP, setCookie } from "@tanstack/react-start/server";
 import type { RowDataPacket } from "mysql2/promise";
 import type { Role, Viewer } from "@/lib/types";
 import { canAccessAdminPortal } from "@/lib/access";
@@ -32,7 +19,7 @@ import {
   passwordRecoverySchema,
   registerSchema,
 } from "@/lib/validation";
-import { encryptedCookieRequired, serverEnv, serverEnvOptional } from "./env";
+import { serverEnv, serverEnvOptional } from "./env";
 import { all, run, withTransaction } from "./db";
 import { AppError, isDuplicateKey, parseInput } from "@/lib/errors";
 import { DUMMY_HASH, hashPassword, verifyPassword } from "./password";
@@ -46,20 +33,21 @@ import {
   linkUserProfile,
   recordLinkedFailure,
 } from "./identity";
+import { checkIpRateLimit } from "./rate-limit";
+import {
+  LOCK_MINUTES,
+  MAX_FAILED_ATTEMPTS,
+  createPortalSession,
+  lockError,
+  logoutPortalSession,
+  readSessionToken,
+  sessionCookieOptions,
+  sha256,
+  touchPortalSession,
+} from "./session-store";
 
 export const SESSION_COOKIE_NAME = "loa_session";
 
-function sessionCookieName() {
-  return SESSION_COOKIE_NAME;
-}
-function sessionHours() {
-  return 8;
-}
-function sessionSeconds() {
-  return sessionHours() * 3600;
-}
-const MAX_FAILED_ATTEMPTS = 5;
-const LOCK_MINUTES = 15;
 const REGISTRATION_OTP_MINUTES = 10;
 const REGISTRATION_OTP_RESEND_SECONDS = 60;
 const REGISTRATION_OTP_MAX_ATTEMPTS = 5;
@@ -79,39 +67,6 @@ interface UserRow extends RowDataPacket {
   lock_minutes?: number | null;
 }
 
-const loginAttempts = new Map<string, { count: number; resetAt: number }>();
-
-function isLocalEnvironmentIp(ip: string | null | undefined) {
-  if (!ip || ip === "unknown") return true;
-  return (
-    ["127.0.0.1", "::1"].includes(ip) ||
-    ip.startsWith("10.") ||
-    ip.startsWith("192.168.") ||
-    ip.startsWith("172.")
-  );
-}
-function checkIpRateLimit(ip: string) {
-  if (isLocalEnvironmentIp(ip) || process.env["NODE_ENV"] !== "production") {
-    return;
-  }
-
-  const now = Date.now();
-  const entry = loginAttempts.get(ip);
-  if (!entry || entry.resetAt < now) {
-    loginAttempts.set(ip, { count: 1, resetAt: now + 10 * 60_000 });
-    if (loginAttempts.size > 5000) loginAttempts.clear();
-    return;
-  }
-  entry.count += 1;
-  if (entry.count > 60) {
-    throw new AppError("Too many sign-in attempts. Please wait a few minutes and try again.");
-  }
-}
-
-function sha256(value: string) {
-  return createHash("sha256").update(value).digest("hex");
-}
-
 function mapViewer(row: UserRow): Viewer {
   return {
     id: row.id,
@@ -125,13 +80,6 @@ function mapViewer(row: UserRow): Viewer {
   };
 }
 
-function lockError(row: { lock_minutes?: number | null }) {
-  const minutes = Math.max(1, Number(row.lock_minutes ?? LOCK_MINUTES));
-  return new AppError(
-    `Too many failed sign-in attempts. Try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`,
-  );
-}
-
 async function verifyLoginPassword(
   password: string,
   storedHash: string,
@@ -143,38 +91,14 @@ async function verifyLoginPassword(
   return verifyPassword(password.replace(/\s+/g, ""), storedHash);
 }
 
-function cookieOptions(maxAge: number) {
-  return {
-    httpOnly: true,
-    sameSite: "lax" as const,
-    secure: encryptedCookieRequired(),
-    path: "/",
-    maxAge,
-  };
-}
-
 export async function createSession(userId: string): Promise<{ token: string; maxAge: number }> {
   await assertOtherSystemUser(userId);
-  const cookieName = sessionCookieName();
-  const previous = getCookie(cookieName);
-  if (previous) {
-    await run("DELETE FROM sessions WHERE token_hash = ?", [sha256(previous)]);
-  }
-
-  const token = randomBytes(32).toString("base64url");
-  const userAgent = (getRequestHeader("user-agent") ?? "").slice(0, 255);
-  await run(
-    `INSERT INTO sessions (id, user_id, token_hash, user_agent, expires_at)
-     VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL ? HOUR))`,
-    [randomUUID(), userId, sha256(token), userAgent, sessionHours()],
-  );
-  await run("DELETE FROM sessions WHERE expires_at < DATE_SUB(NOW(), INTERVAL 7 DAY)");
-  return { token, maxAge: sessionSeconds() };
+  return createPortalSession("sessions", SESSION_COOKIE_NAME, userId);
 }
 
 async function startSession(userId: string) {
   const { token, maxAge } = await createSession(userId);
-  setCookie(sessionCookieName(), token, cookieOptions(maxAge));
+  setCookie(SESSION_COOKIE_NAME, token, sessionCookieOptions(maxAge));
 }
 
 export interface GoogleSignInAccount {
@@ -232,17 +156,9 @@ export async function ensureGoogleRequisitionerAccount(
   };
 }
 
-function clearSessionCookie() {
-  deleteCookie(sessionCookieName(), { path: "/" });
-}
-
 export async function viewer(): Promise<Viewer | null> {
-  const cookieName = sessionCookieName();
-  const token = getCookie(cookieName);
-  if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
-    if (token) clearSessionCookie();
-    return null;
-  }
+  const token = readSessionToken(SESSION_COOKIE_NAME);
+  if (!token) return null;
   const hash = sha256(token);
   const rows = await all<UserRow[]>(
     `SELECT u.id, u.name, u.email, u.password_hash, u.role, u.department,
@@ -257,19 +173,11 @@ export async function viewer(): Promise<Viewer | null> {
   );
   const row = rows[0];
   if (!row) {
-    clearSessionCookie();
+    deleteCookie(SESSION_COOKIE_NAME, { path: "/" });
     return null;
   }
 
-  await run(
-    `UPDATE sessions
-     SET last_seen_at = NOW(),
-         expires_at = IF(expires_at < DATE_ADD(NOW(), INTERVAL 2 HOUR), DATE_ADD(NOW(), INTERVAL ? HOUR), expires_at)
-     WHERE token_hash = ?
-       AND last_seen_at < DATE_SUB(NOW(), INTERVAL 1 MINUTE)`,
-    [sessionHours(), hash],
-  );
-  setCookie(cookieName, token, cookieOptions(sessionSeconds()));
+  await touchPortalSession("sessions", SESSION_COOKIE_NAME, token, hash);
   return mapViewer(row);
 }
 
@@ -336,12 +244,7 @@ export async function login(
     return { mustChangePassword: Boolean(linked.must_change_password), isAdminPortal: false };
   }
 
-  if (user.is_locked) {
-    const minutes = Math.max(1, Number(user.lock_minutes ?? LOCK_MINUTES));
-    throw new AppError(
-      `Too many failed sign-in attempts. Try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`,
-    );
-  }
+  if (user.is_locked) throw lockError(user);
 
   const valid = await verifyLoginPassword(
     data.password,
@@ -380,6 +283,7 @@ export async function login(
 
 export async function requestPasswordRecovery(input: unknown): Promise<{ sent: true }> {
   const { email } = parseInput(passwordRecoveryRequestSchema, input);
+  checkIpRateLimit(getRequestIP() ?? "unknown");
   const rows = await all<UserRow[]>(
     "SELECT id, name, email, password_hash, role, department, must_change_password FROM users WHERE email = ? LIMIT 1",
     [normaliseEmail(email)],
@@ -389,25 +293,45 @@ export async function requestPasswordRecovery(input: unknown): Promise<{ sent: t
 
   const code = String(randomInt(100000, 1000000));
   const codeHash = sha256(code);
-  await run(
-    `INSERT INTO registration_otps
-      (email, name, department, password_hash, code_hash, send_nonce, attempts, last_sent_at, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, 0, NOW(), DATE_ADD(NOW(), INTERVAL ? MINUTE))
-     ON DUPLICATE KEY UPDATE name = VALUES(name), department = VALUES(department),
-       password_hash = VALUES(password_hash), code_hash = VALUES(code_hash),
-       send_nonce = VALUES(send_nonce), attempts = 0, last_sent_at = NOW(),
-       expires_at = DATE_ADD(NOW(), INTERVAL ? MINUTE)`,
-    [
-      user.email,
-      user.name,
-      user.department,
-      user.password_hash,
-      codeHash,
-      randomUUID(),
-      PASSWORD_RECOVERY_MINUTES,
-      PASSWORD_RECOVERY_MINUTES,
-    ],
-  );
+  const sendNonce = randomUUID();
+  await withTransaction(async (conn) => {
+    await run(
+      `INSERT INTO registration_otps
+        (email, name, department, password_hash, code_hash, send_nonce, attempts, last_sent_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, 0, NOW(), DATE_ADD(NOW(), INTERVAL ? MINUTE))
+       ON DUPLICATE KEY UPDATE
+         name = IF(last_sent_at <= DATE_SUB(NOW(), INTERVAL 60 SECOND), VALUES(name), name),
+         department = IF(last_sent_at <= DATE_SUB(NOW(), INTERVAL 60 SECOND), VALUES(department), department),
+         password_hash = IF(last_sent_at <= DATE_SUB(NOW(), INTERVAL 60 SECOND), VALUES(password_hash), password_hash),
+         code_hash = IF(last_sent_at <= DATE_SUB(NOW(), INTERVAL 60 SECOND), VALUES(code_hash), code_hash),
+         send_nonce = IF(last_sent_at <= DATE_SUB(NOW(), INTERVAL 60 SECOND), VALUES(send_nonce), send_nonce),
+         attempts = IF(last_sent_at <= DATE_SUB(NOW(), INTERVAL 60 SECOND), 0, attempts),
+         expires_at = IF(last_sent_at <= DATE_SUB(NOW(), INTERVAL 60 SECOND), VALUES(expires_at), expires_at),
+         last_sent_at = IF(last_sent_at <= DATE_SUB(NOW(), INTERVAL 60 SECOND), NOW(), last_sent_at)`,
+      [
+        user.email,
+        user.name,
+        user.department,
+        user.password_hash,
+        codeHash,
+        sendNonce,
+        PASSWORD_RECOVERY_MINUTES,
+      ],
+      conn,
+    );
+    const pending = await all<RegistrationOtpRow[]>(
+      `SELECT send_nonce, TIMESTAMPDIFF(SECOND, last_sent_at, NOW()) AS seconds_since_sent
+         FROM registration_otps WHERE email = ?`,
+      [user.email],
+      conn,
+    );
+    if (pending[0]?.send_nonce !== sendNonce) {
+      const seconds = Number(pending[0]?.seconds_since_sent ?? 0);
+      throw new AppError(
+        `Please wait ${Math.max(1, REGISTRATION_OTP_RESEND_SECONDS - seconds)} seconds before requesting another code.`,
+      );
+    }
+  });
   await sendRegistrationOtpEmail(user.email, user.name, code, PASSWORD_RECOVERY_MINUTES);
   return { sent: true };
 }
@@ -658,9 +582,7 @@ export async function verifyRegistrationOtp(
 }
 
 export async function logout(): Promise<{ ok: true }> {
-  const token = getCookie(sessionCookieName());
-  if (token) await run("DELETE FROM sessions WHERE token_hash = ?", [sha256(token)]);
-  clearSessionCookie();
+  await logoutPortalSession("sessions", SESSION_COOKIE_NAME);
   return { ok: true };
 }
 
@@ -668,7 +590,7 @@ export async function changePassword(
   input: unknown,
   currentViewer = requireSession,
   linkedHrdoAccountId: string | null = null,
-  keep: RetainedSession = { table: "sessions", token: getCookie(sessionCookieName()) },
+  keep: RetainedSession = { table: "sessions", token: getCookie(SESSION_COOKIE_NAME) },
 ): Promise<{ ok: true }> {
   const current = await currentViewer();
   if (current.needsProfileCompletion) {

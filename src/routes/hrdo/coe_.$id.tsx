@@ -43,7 +43,6 @@ import {
   generateCoeTemplateFn,
   markCoeViewedFn,
   markCoeReadyFn,
-  uploadCoeManualDeliveryFn,
   rejectCoeRequestFn,
   releaseCoeDocumentFn,
   requestCoeCorrectionFn,
@@ -707,7 +706,7 @@ function CoeDetailPage() {
       const data = new FormData();
       data.set("id", id);
       data.set("file", manualFile, manualFile.name);
-      await unwrap(uploadCoeManualDeliveryFn({ data }));
+      await unwrap(uploadCoeDocumentFn({ data }));
       setTemplateOpen(false);
       setManualFile(null);
       toast.success("COE saved to the requestor's portal.");
@@ -1537,6 +1536,7 @@ function CorrectionForm({ request }: { request: CoeRequest }) {
         resubmitCoeRequestFn({
           data: {
             id: request.id,
+            requestorType: isThirdParty ? "third_party" : "internal",
             employeeName: employeeName.trim(),
             department: isThirdParty
               ? request.department

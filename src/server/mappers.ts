@@ -286,37 +286,39 @@ export async function loadRequest(
   const row = rows[0];
   if (!row) return null;
 
-  const destinations = await all<RowDataPacket[]>(
-    "SELECT destination FROM request_destinations WHERE request_id = ? ORDER BY sort_order",
-    [id],
-    db,
-  );
-  const signatures = await all<SignatureDbRow[]>(
-    `SELECT id, stage, attempt, signer_id, signer_name, signer_role, proxy_signer_name,
-            ${includeSignatureImages ? "image" : "NULL AS image"}, method, remarks, signed_at
-     FROM request_signatures WHERE request_id = ? ORDER BY signed_at, id`,
-    [id],
-    db,
-  );
-  const history = await all<HistoryDbRow[]>(
-    `SELECT id, attempt, actor_id, actor_name, actor_role, type, message, reason, happened_at
-     FROM request_history WHERE request_id = ? ORDER BY happened_at, id`,
-    [id],
-    db,
-  );
-  const returns = await all<ReturnDbRow[]>(
-    `SELECT stage, by_id, by_name, by_role, reason, attempt, returned_at
-     FROM request_returns WHERE request_id = ? ORDER BY returned_at DESC LIMIT 1`,
-    [id],
-    db,
-  );
-  const dispatchRows = await all<DispatchDbRow[]>(
-    `SELECT dispatched_by, time_out, time_in, user_signature_name, odometer_start,
-            odometer_end, driver_report, driver_name, completed_at
-     FROM dispatch_records WHERE request_id = ? LIMIT 1`,
-    [id],
-    db,
-  );
+  const [destinations, signatures, history, returns, dispatchRows] = await Promise.all([
+    all<RowDataPacket[]>(
+      "SELECT destination FROM request_destinations WHERE request_id = ? ORDER BY sort_order",
+      [id],
+      db,
+    ),
+    all<SignatureDbRow[]>(
+      `SELECT id, stage, attempt, signer_id, signer_name, signer_role, proxy_signer_name,
+              ${includeSignatureImages ? "image" : "NULL AS image"}, method, remarks, signed_at
+       FROM request_signatures WHERE request_id = ? ORDER BY signed_at, id`,
+      [id],
+      db,
+    ),
+    all<HistoryDbRow[]>(
+      `SELECT id, attempt, actor_id, actor_name, actor_role, type, message, reason, happened_at
+       FROM request_history WHERE request_id = ? ORDER BY happened_at, id`,
+      [id],
+      db,
+    ),
+    all<ReturnDbRow[]>(
+      `SELECT stage, by_id, by_name, by_role, reason, attempt, returned_at
+       FROM request_returns WHERE request_id = ? ORDER BY returned_at DESC LIMIT 1`,
+      [id],
+      db,
+    ),
+    all<DispatchDbRow[]>(
+      `SELECT dispatched_by, time_out, time_in, user_signature_name, odometer_start,
+              odometer_end, driver_report, driver_name, completed_at
+       FROM dispatch_records WHERE request_id = ? LIMIT 1`,
+      [id],
+      db,
+    ),
+  ]);
 
   const lastReturn = returns[0];
   const dispatch = dispatchRows[0];

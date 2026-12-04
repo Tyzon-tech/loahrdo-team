@@ -46,7 +46,7 @@ function Vehicles() {
   const [savingEdit, setSavingEdit] = useState(false);
 
   if (!viewer) return null;
-  const canEditVehicles = viewer.role === "admin" || viewer.isSuperAdmin;
+  const canEditVehicles = allowed;
   if (!allowed) {
     return (
       <Section title="Not available">

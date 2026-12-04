@@ -7,7 +7,6 @@ vi.mock("@/server/db", () => ({ all: vi.fn(), run: vi.fn() }));
 vi.mock("@/server/auth", () => ({ viewer: vi.fn(), requireViewer: vi.fn() }));
 vi.mock("@/server/permission/auth", () => ({ requirePermissionViewer: vi.fn() }));
 vi.mock("@/server/gmail", () => ({
-  sendPermissionSlipEmail: vi.fn(),
   sendTemporaryPasswordEmail: vi.fn(),
 }));
 

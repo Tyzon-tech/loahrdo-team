@@ -10,7 +10,7 @@ import {
   rejectPermissionSchema,
   sendPermissionReceiptSchema,
 } from "@/lib/permission-schema";
-import { emailDomainAllowed, INSTITUTIONAL_EMAIL_DOMAIN } from "@/lib/validation";
+import { emailDomainAllowed, INSTITUTIONAL_EMAIL_DOMAIN, todayISO } from "@/lib/validation";
 import {
   canManagePermissionSignatories,
   canViewPermissionQueue,
@@ -169,7 +169,7 @@ function mapPermission(row: PermissionRow, history: PermissionHistoryRow[]): Per
   };
 }
 
-async function loadPermission(id: string) {
+export async function loadPermission(id: string) {
   const rows = await all<PermissionRow[]>("SELECT * FROM permission_slips WHERE id = ? LIMIT 1", [
     id,
   ]);
@@ -362,7 +362,7 @@ export async function submitPermissionSlip(input: unknown) {
     throw new AppError("Only employees can submit permission slips.");
   }
   const data = parseInput(createPermissionSchema, input);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayISO();
   if (data.requestedDate < today) {
     throw new AppError("The Permission Slip date cannot be in the past.", {
       requestedDate: "Choose today or a future date.",

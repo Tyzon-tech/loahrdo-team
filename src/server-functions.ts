@@ -44,11 +44,13 @@ export const bootstrapFn = createServerFn({ method: "GET" }).handler(async () =>
       import("./server/env"),
       import("./server/attendance-auth"),
     ]);
+    const [currentViewer, currentHrdoViewer, currentPermissionViewer, currentAttendanceViewer] =
+      await Promise.all([viewer(), hrdoViewer(), permissionViewer(), attendanceViewer()]);
     return {
-      viewer: await viewer(),
-      hrdoViewer: await hrdoViewer(),
-      permissionViewer: await permissionViewer(),
-      attendanceViewer: await attendanceViewer(),
+      viewer: currentViewer,
+      hrdoViewer: currentHrdoViewer,
+      permissionViewer: currentPermissionViewer,
+      attendanceViewer: currentAttendanceViewer,
       analytics: { measurementId: serverEnvOptional("GA_MEASUREMENT_ID") ?? null },
     };
   } catch (error) {
@@ -275,10 +277,6 @@ export const submitCoeRequestFn = createServerFn({ method: "POST" })
     runSafely(async () => (await import("./server/hrdo/coe")).submitCoeRequest(data)),
   );
 
-export const listMyCoeRequestsFn = createServerFn({ method: "GET" }).handler(async () =>
-  runSafely(async () => (await import("./server/hrdo/coe")).listMyCoeRequests()),
-);
-
 export const listAllCoeRequestsFn = createServerFn({ method: "GET" }).handler(async () =>
   runSafely(async () => (await import("./server/hrdo/coe")).listAllCoeRequests()),
 );
@@ -304,12 +302,6 @@ export const resubmitCoeRequestFn = createServerFn({ method: "POST" })
 export const listCoeHistoryFn = createServerFn({ method: "GET" }).handler(async () =>
   runSafely(async () => (await import("./server/hrdo/coe")).listCoeHistory()),
 );
-
-export const verifyCoeRequestFn = createServerFn({ method: "POST" })
-  .validator((input: unknown) => input)
-  .handler(async ({ data }) =>
-    runSafely(async () => (await import("./server/hrdo/coe")).verifyCoeRequest(data)),
-  );
 
 export const markCoeViewedFn = createServerFn({ method: "POST" })
   .validator((input: unknown) => input)
@@ -351,12 +343,6 @@ export const sendCoeTemplateFn = createServerFn({ method: "POST" })
   .validator((input: unknown) => input)
   .handler(async ({ data }) =>
     runSafely(async () => (await import("./server/hrdo/coe")).sendCoeTemplate(data)),
-  );
-
-export const uploadCoeManualDeliveryFn = createServerFn({ method: "POST" })
-  .validator((input: unknown) => input)
-  .handler(async ({ data }) =>
-    runSafely(async () => (await import("./server/hrdo/coe")).uploadCoeManualDelivery(data)),
   );
 
 export const markCoeReadyFn = createServerFn({ method: "POST" })
@@ -633,14 +619,6 @@ export const listAttendanceAdminFn = createServerFn({ method: "POST" })
     runSafely(async () => (await import("./server/late-absences")).listAttendanceAdmin(data)),
   );
 
-export const loadAttendanceWorkbookFn = createServerFn({ method: "POST" })
-  .validator((input: unknown) => input)
-  .handler(async ({ data }) =>
-    runSafely(async () =>
-      (await import("./server/attendance-workbooks")).loadAttendanceWorkbook(data),
-    ),
-  );
-
 export const listAttendanceWorkbookRegistryFn = createServerFn({ method: "POST" })
   .validator((input: unknown) => input)
   .handler(async () =>
@@ -697,16 +675,6 @@ export const registerAttendanceWorkbookFn = createServerFn({ method: "POST" })
     ),
   );
 
-export const issueAttendanceWorkbookConnectorFn = createServerFn({ method: "POST" })
-  .validator((input: unknown) => input)
-  .handler(async ({ data }) =>
-    runSafely(async () =>
-      (await import("./server/attendance-workbook-registry")).issueAttendanceWorkbookConnector(
-        data,
-      ),
-    ),
-  );
-
 export const createAttendanceWorkbookLaunchFn = createServerFn({ method: "POST" })
   .validator((input: unknown) => input)
   .handler(async ({ data }) =>
@@ -738,47 +706,11 @@ export const loadRegisteredAttendanceWorkbookFn = createServerFn({ method: "POST
     ),
   );
 
-export const saveAttendanceWorkbookFn = createServerFn({ method: "POST" })
-  .validator((input: unknown) => input)
-  .handler(async ({ data }) =>
-    runSafely(async () =>
-      (await import("./server/attendance-workbooks")).saveAttendanceWorkbook(data),
-    ),
-  );
-
 export const listDirectorAttendanceFn = createServerFn({ method: "POST" })
   .validator((input: unknown) => input)
   .handler(async ({ data }) =>
     runSafely(async () => (await import("./server/late-absences")).listDirectorAttendance(data)),
   );
-
-export const syncAttendanceGroupFn = createServerFn({ method: "POST" })
-  .validator((input: unknown) => input)
-  .handler(async ({ data }) =>
-    runSafely(async () => (await import("./server/late-absences")).syncStaffGroup(data)),
-  );
-
-export const saveAttendanceMappingFn = createServerFn({ method: "POST" })
-  .validator((input: unknown) => input)
-  .handler(async ({ data }) =>
-    runSafely(async () => (await import("./server/late-absences")).saveAttendanceMapping(data)),
-  );
-
-export const createAttendanceFlagFn = createServerFn({ method: "POST" })
-  .validator((input: unknown) => input)
-  .handler(async ({ data }) =>
-    runSafely(async () => (await import("./server/late-absences")).createAttendanceFlag(data)),
-  );
-
-export const resolveAttendanceFlagFn = createServerFn({ method: "POST" })
-  .validator((input: unknown) => input)
-  .handler(async ({ data }) =>
-    runSafely(async () => (await import("./server/late-absences")).resolveAttendanceFlag(data)),
-  );
-
-export const listAttendanceNotificationsFn = createServerFn({ method: "GET" }).handler(async () =>
-  runSafely(async () => (await import("./server/late-absences")).listAttendanceNotifications()),
-);
 
 export const markAttendanceNotificationReadFn = createServerFn({ method: "POST" })
   .validator((input: unknown) => input)

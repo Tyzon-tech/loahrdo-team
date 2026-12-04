@@ -13,7 +13,6 @@ import { requireAttendanceSession } from "@/server/attendance-auth";
 import type { AttendanceViewer } from "@/lib/attendance-access";
 
 vi.mock("@/server/attendance-auth", () => ({ requireAttendanceSession: vi.fn() }));
-vi.mock("@/server/gmail", () => ({ sendLeaveEmail: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("@/server/env", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/server/env")>();
   return {
