@@ -59,6 +59,7 @@ describe("Permission Slip Approval & Receipt Schemas", () => {
     }
   });
 
+
   it("validates sendPermissionReceiptSchema with base64 receipt png", () => {
     const valid = sendPermissionReceiptSchema.safeParse({
       id: "2a2a95a1-7916-4baf-8d00-3682eec149b5",

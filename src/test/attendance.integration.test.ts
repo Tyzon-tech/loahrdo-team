@@ -33,6 +33,7 @@ import {
   syncAttendanceWorkbookConnector,
 } from "@/server/attendance-workbook-registry";
 import { markAttendanceNotificationRead } from "@/server/late-absences";
+import { incidentResponseSchema } from "@/lib/attendance";
 import type { Viewer } from "@/lib/types";
 import type { HrdoViewer } from "@/lib/hrdo";
 
@@ -115,6 +116,30 @@ const hr: HrdoViewer = {
 };
 const spreadsheetId = "test_non_teaching_spreadsheet_123456789";
 let sequence = 0;
+
+it("retains the incident-response validation contract", () => {
+  const valid = {
+    incidentId: randomUUID(),
+    revision: 1,
+    explanation: " Reviewed ",
+  };
+  expect(incidentResponseSchema.parse(valid)).toEqual({
+    ...valid,
+    explanation: "Reviewed",
+  });
+  expect(
+    incidentResponseSchema.safeParse({
+      ...valid,
+      revision: 0,
+    }).success,
+  ).toBe(false);
+  expect(
+    incidentResponseSchema.safeParse({
+      ...valid,
+      explanation: "no",
+    }).success,
+  ).toBe(false);
+});
 
 function snapshot(names = ["CONCEPCION, CARL CHRISTIAN", "CONCEPCION, LARIZA G."]) {
   const values = Array.from({ length: 7 + names.length }, () => Array<string>(395).fill(""));

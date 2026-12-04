@@ -81,10 +81,31 @@ export const decideLeaveSchema = z
 export type LeaveStatus = "pending_recommendation" | "pending_hr" | "approved" | "rejected";
 export const LEAVE_STATUS: Record<LeaveStatus, string> = {
   pending_recommendation: "Awaiting recommending approval",
-  pending_hr: "Awaiting HR review",
+  pending_hr: "Awaiting HRDO final processing",
   approved: "Approved",
   rejected: "Rejected",
 };
+
+export function leaveStatusLabel(status: LeaveStatus, presidentRequired: boolean | number) {
+  if (status === "pending_recommendation") {
+    return presidentRequired
+      ? "Awaiting President/CEO approval"
+      : "Awaiting Department Head / Supervisor approval";
+  }
+  return LEAVE_STATUS[status];
+}
+export type LeaveSyncStatus =
+  | "pending"
+  | "synced"
+  | "error"
+  | "not_required"
+  | "excel_pending"
+  | "excel_processing"
+  | "excel_written"
+  | "excel_registered"
+  | "excel_error"
+  | "excel_conflict"
+  | "excel_synced";
 export interface LeaveRequest {
   id: string;
   employee_id: string;
@@ -108,7 +129,13 @@ export interface LeaveRequest {
   /** 1 = deducted from paid balances; 0 = approved without a paid deduction; null = undecided or rejected. */
   credited: number | null;
   created_at: string;
-  sync_status: "pending" | "synced" | "error" | "not_required";
+  sync_status: LeaveSyncStatus;
   sync_error: string | null;
   balances: { usedSl: number; usedVl: number; remainingSl: number; remainingVl: number } | null;
+  profile_balances?: {
+    usedSl: number;
+    usedVl: number;
+    remainingSl: number;
+    remainingVl: number;
+  } | null;
 }

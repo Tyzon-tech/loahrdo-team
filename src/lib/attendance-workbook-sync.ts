@@ -3,6 +3,19 @@ import { normalizeAttendanceName } from "@/lib/attendance";
 import { ATTENDANCE_CODES, STAFF_GROUPS, type StaffGroup } from "@/lib/late-absences";
 import { z } from "zod";
 
+import {
+  validateWorkbookLeaveCode,
+  workbookCycleRange,
+  workbookDateToColumn,
+  workbookOffsetToDate,
+} from "@/lib/attendance-workbook-calendar";
+export {
+  validateWorkbookLeaveCode,
+  workbookCycleRange,
+  workbookDateToColumn,
+  workbookOffsetToDate,
+};
+
 // Do not remove until HR and management approve the XLSM-versus-Sheets source of truth.
 const SOURCE_ARBITRATION_BLOCKER = "ATTENDANCE_SOURCE_ARBITRATION_REQUIRED";
 

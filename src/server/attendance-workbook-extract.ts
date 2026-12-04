@@ -2,7 +2,16 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import JSZip from "jszip";
 import { SaxesParser, type SaxesTagNS } from "saxes";
-import { ATTENDANCE_CODES, type StaffGroup } from "@/lib/late-absences";
+import type { StaffGroup } from "@/lib/late-absences";
+import {
+  WORKBOOK_DAILY_COLUMNS,
+  columnLetters,
+  isWorkbookSectionLabel,
+  validateWorkbookLeaveCode,
+  workbookCycleRange,
+  workbookOffsetToDate,
+  workbookSelectedMonthIso,
+} from "@/lib/attendance-workbook-calendar";
 import {
   workbookSyncSnapshotSchema,
   type WorkbookSyncEmployee,
@@ -11,7 +20,7 @@ import {
 const spreadsheetNs = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const officeRelNs = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const packageRelNs = "http://schemas.openxmlformats.org/package/2006/relationships";
-const dailyColumns = 372;
+const dailyColumns = WORKBOOK_DAILY_COLUMNS;
 
 type Cell = { value: string; kind: string; formula: boolean };
 export type WorkbookExtractionIssue = { row: number; cell: string; reason: string };
@@ -29,14 +38,6 @@ function walkXml(
   parser.on("cdata", text);
   parser.on("closetag", close);
   parser.write(xml).close();
-}
-
-function column(number: number) {
-  let result = "";
-  for (let current = number; current > 0; current = Math.floor((current - 1) / 26)) {
-    result = String.fromCharCode(65 + ((current - 1) % 26)) + result;
-  }
-  return result;
 }
 
 function columnNumber(address: string) {
@@ -202,18 +203,22 @@ export async function extractAttendanceWorkbook(
   ) {
     throw new Error("STAFF!A1/A2 must identify a valid month and calendar year.");
   }
-  const start = `${year}-01-01`;
-  const end = `${year}-12-31`;
+  const { cycleStart: start, cycleEnd: end } = workbookCycleRange(month, year);
   const selectedMonth = Number(value("A3"));
-  if (!Number.isInteger(selectedMonth) || selectedMonth < 1 || selectedMonth > 12) {
+  const selectedMonthIso = workbookSelectedMonthIso(month, year, selectedMonth);
+  if (!selectedMonthIso) {
     issue(3, "A3", "Selected workbook month is invalid.");
   }
+  const workdays: Record<string, boolean> = {};
   for (let offset = 0; offset < dailyColumns; offset++) {
-    const date = new Date(Date.UTC(year, Math.floor(offset / 31), (offset % 31) + 1));
-    if (date.getUTCMonth() !== Math.floor(offset / 31)) continue;
-    const address = `${column(offset + 2)}3`;
-    if (!["0", "1", "true", "false"].includes(value(address).toLowerCase())) {
+    const isoDate = workbookOffsetToDate(month, year, offset);
+    if (!isoDate) continue;
+    const address = `${columnLetters(offset + 2)}3`;
+    const flag = value(address).toLowerCase();
+    if (!["0", "1", "true", "false"].includes(flag)) {
       issue(3, address, "Calculated workday flag is missing or invalid.");
+    } else {
+      workdays[isoDate] = flag === "1" || flag === "true";
     }
   }
   const rows = [...cells.keys()]
@@ -255,32 +260,52 @@ export async function extractAttendanceWorkbook(
     }
     return number;
   };
+  const sectionLabels: Array<{ row: number; label: string }> = [];
+  const employeeNamedRows: Array<{ row: number; fullName: string }> = [];
   for (const row of rows) {
-    const before = issues.length;
     const fullName = value(`A${row}`);
+    if (isWorkbookSectionLabel(fullName)) {
+      let hasDailyValue = false;
+      for (let offset = 0; offset < dailyColumns; offset++) {
+        if (cells.get(`${columnLetters(offset + 2)}${row}`)?.value.trim()) {
+          hasDailyValue = true;
+          break;
+        }
+      }
+      if (!hasDailyValue) {
+        sectionLabels.push({ row, label: fullName });
+        continue;
+      }
+    }
+    employeeNamedRows.push({ row, fullName });
+    const before = issues.length;
     if (fullName.length > 190 || !fullName.includes(",")) {
       issue(row, `A${row}`, "Employee name needs HR identity review.");
     }
     const incidents: WorkbookSyncEmployee["incidents"] = [];
     for (let offset = 0; offset < dailyColumns; offset++) {
-      const address = `${column(offset + 2)}${row}`;
+      const address = `${columnLetters(offset + 2)}${row}`;
       const cell = cells.get(address);
       const raw = cell?.value.trim().toUpperCase() ?? "";
       if (!raw) continue;
-      const date = new Date(Date.UTC(year, Math.floor(offset / 31), (offset % 31) + 1));
-      if (date.getUTCMonth() !== Math.floor(offset / 31)) {
+      const isoDate = workbookOffsetToDate(month, year, offset);
+      if (!isoDate) {
         issue(row, address, "Code appears in a nonexistent calendar day.");
         continue;
       }
-      const code = raw === "L" ? "LATE" : raw === "A" ? "ABSENT" : raw;
-      if (cell?.formula || cell?.kind === "e" || !Object.hasOwn(ATTENDANCE_CODES, code)) {
-        issue(row, address, "Attendance or leave code is unsupported.");
+      const checked = validateWorkbookLeaveCode(raw);
+      if (cell?.formula || cell?.kind === "e" || !checked.ok) {
+        issue(
+          row,
+          address,
+          !checked.ok ? checked.reason : "Attendance or leave code is unsupported.",
+        );
         continue;
       }
       incidents.push({
-        date: date.toISOString().slice(0, 10),
-        code,
-        creditedDays: ATTENDANCE_CODES[code as keyof typeof ATTENDANCE_CODES].creditedDays,
+        date: isoDate,
+        code: checked.code,
+        creditedDays: checked.creditedDays,
       });
     }
     // Read Excel's saved calculation results. Never recompute its leave-breakup or remaining-credit formulas.
@@ -322,5 +347,18 @@ export async function extractAttendanceWorkbook(
     });
   }
   const snapshot = workbookSyncSnapshotSchema.parse({ ...input, employees });
-  return { snapshot, issues, rowsSeen: rows.length, cycleStart: start, cycleEnd: end };
+  return {
+    snapshot,
+    issues,
+    rowsSeen: employeeNamedRows.length,
+    namedRows: employeeNamedRows,
+    sectionLabels,
+    startMonth: month,
+    startYear: year,
+    selectedMonth,
+    selectedMonthIso,
+    workdays,
+    cycleStart: start,
+    cycleEnd: end,
+  };
 }

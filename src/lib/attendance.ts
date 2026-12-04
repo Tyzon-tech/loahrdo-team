@@ -2,8 +2,7 @@ import { z } from "zod";
 import { STAFF_GROUPS } from "./late-absences";
 import { institutionalEmailAllowed } from "./validation";
 
-// shortcut: poll every second for the realtime test; increase after HR validates the sheet.
-export const ATTENDANCE_REFRESH_MS = 1_000;
+export const ATTENDANCE_REFRESH_MS = 5_000;
 
 export const DEPARTMENT_LABELS = {
   NON_TEACHING: "Non-Teaching",
@@ -39,7 +38,6 @@ export function sheetNameKey(name: string) {
   return `${normalizeAttendanceName(last)},${normalizeAttendanceName(given)}`;
 }
 
-
 export const claimSchema = z
   .object({
     firstName: z.string().trim().min(1).max(100),
@@ -61,6 +59,14 @@ export const claimApprovalSchema = z
   .object({
     claimId: z.uuid(),
     profileId: z.uuid(),
+  })
+  .strict();
+
+export const incidentResponseSchema = z
+  .object({
+    incidentId: z.uuid(),
+    revision: z.number().int().positive(),
+    explanation: z.string().trim().min(3).max(1000).optional(),
   })
   .strict();
 
@@ -92,5 +98,4 @@ export function attendanceMonths(dates: readonly string[]) {
       }).format(date),
     };
   });
-
 }

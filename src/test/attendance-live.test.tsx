@@ -2,6 +2,7 @@ import type { ComponentType, ReactNode } from "react";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ATTENDANCE_REFRESH_MS } from "@/lib/attendance";
 import { listMyAttendanceFn } from "@/server-functions";
 import { Route } from "@/routes/leaves.index";
 
@@ -74,7 +75,7 @@ describe("live attendance credits", () => {
       },
     });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1001);
+      await vi.advanceTimersByTimeAsync(ATTENDANCE_REFRESH_MS + 1);
     });
     expect(summary.getByText("16.5 days")).toBeInTheDocument();
     expect(summary.getByText("4.5 days")).toBeInTheDocument();

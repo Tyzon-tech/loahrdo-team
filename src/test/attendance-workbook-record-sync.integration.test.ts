@@ -1,9 +1,11 @@
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { afterAll, expect, it, vi } from "vitest";
+import { attendanceLeaveType } from "@/lib/late-absences";
 
 const root = process.env["LOA_PHASE5_ACCEPTANCE_ROOT"];
+const httpUrl = process.env["LOA_PHASE5_HTTP_URL"];
 const phase5Session = vi.hoisted(() => ({
   userId: "",
   email: "",
@@ -385,4 +387,281 @@ it.skipIf(!root)(
     }
   },
   30_000,
+);
+
+it.skipIf(!root || !httpUrl)(
+  "automatically processes records after a native-Excel fixture is uploaded through the isolated connector HTTP route",
+  async () => {
+    const state = JSON.parse(await readFile(path.join(root!, "isolated-db.json"), "utf8")) as {
+      database: string;
+      host: string;
+      port: number;
+      user: string;
+      password: string;
+    };
+    if (state.database !== "loa_attendance_test_ac0836fd7f4cd77d") {
+      throw new Error("Connector HTTP acceptance requires the exact isolated database.");
+    }
+    Object.assign(process.env, {
+      LOA_PHASE5_ACCEPTANCE_ROOT: root,
+      DB_HOST: state.host,
+      DB_PORT: String(state.port),
+      DB_USER: state.user,
+      DB_PASSWORD: state.password,
+      DB_NAME: state.database,
+      ATTENDANCE_WORKBOOK_DIR: path.join(root!, "workbooks"),
+    });
+    const { all, run } = await import("@/server/db");
+    const userId = randomUUID();
+    const profileId = randomUUID();
+    const cycleId = randomUUID();
+    const workbookId = randomUUID();
+    const baseVersionId = randomUUID();
+    const connectorId = randomUUID();
+    const token = randomBytes(32).toString("base64url");
+    const email = `phase5-connector-${userId}@lyceumofalabang.edu.ph`;
+    const fixtureDirectory = path.join(root!, "phase5-test", "fixtures");
+    const readFixture = (name: string) => readFile(path.join(fixtureDirectory, name));
+    const baseBytes = await readFixture("records-v1.xlsm");
+    const baseSha256 = createHash("sha256").update(baseBytes).digest("hex");
+    const hashes = new Map<string, string>();
+    for (const name of ["records-v2.xlsm", "records-v3.xlsm", "records-invalid.xlsm"]) {
+      hashes.set(
+        name,
+        createHash("sha256")
+          .update(await readFixture(name))
+          .digest("hex"),
+      );
+    }
+    const workbookDirectory = path.join(root!, "workbooks", "registered", cycleId, workbookId);
+    const basePath = path.join(workbookDirectory, `${baseVersionId}.xlsm`);
+    const endpoint = new URL("/api/attendance/workbook-connector", httpUrl);
+    const sendFixture = async (name: string, operationId: string, versionId: string) => {
+      const bytes = await readFixture(name);
+      return fetch(endpoint, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          operationId,
+          baseVersionId: versionId,
+          fileBase64: bytes.toString("base64"),
+        }),
+      });
+    };
+
+    try {
+      const [existing] = await all<Array<import("mysql2/promise").RowDataPacket & { id: string }>>(
+        "SELECT id FROM hr_sheet_profiles WHERE department_group='NON_TEACHING' AND sheet_row_number=8",
+      );
+      if (existing) throw new Error("STAFF row 8 is already occupied in the isolated database.");
+      await mkdir(workbookDirectory, { recursive: true });
+      await writeFile(basePath, baseBytes, { flag: "wx", mode: 0o600 });
+      await run(
+        `INSERT INTO users (id,name,email,password_hash,role,department,is_super_admin)
+         VALUES (?,'Phase Five Connector Test',?,'test-only-no-login','admin','Testing',1)`,
+        [userId, email],
+      );
+      await run(
+        `INSERT INTO attendance_workbook_cycles
+         (id,cycle_type,cycle_label,starts_on,ends_on,created_by)
+         VALUES (?,'CALENDAR_YEAR',?,'2026-01-01','2026-12-31',?)`,
+        [cycleId, `PHASE5-${cycleId}`, userId],
+      );
+      await run(
+        `INSERT INTO attendance_workbook_registry (id,cycle_id,department_group,created_by)
+         VALUES (?,?,'NON_TEACHING',?)`,
+        [workbookId, cycleId, userId],
+      );
+      await run(
+        `INSERT INTO attendance_workbook_versions
+         (id,workbook_id,version_number,original_filename,sha256,byte_size,created_by)
+         VALUES (?, ?, 1, 'records-v1.xlsm', ?, ?, ?)`,
+        [baseVersionId, workbookId, baseSha256, baseBytes.length, userId],
+      );
+      await run(
+        `INSERT INTO attendance_workbook_connectors (id,workbook_id,token_hash,created_by)
+         VALUES (?,?,?,?)`,
+        [connectorId, workbookId, createHash("sha256").update(token).digest("hex"), userId],
+      );
+      await run(
+        `INSERT INTO hr_sheet_profiles
+         (id,department_group,sheet_row_number,full_name,normalized_full_name,name_key,
+          claimed_by_user_id,is_active,cycle_start,cycle_end,leaves_this_month,leaves_this_year,
+          remaining_el,remaining_sl,remaining_vl,remaining_bl,remarks,synced_at)
+         VALUES (?,'NON_TEACHING',8,'PHASE5TEST, EMPLOYEE','PHASE5TEST EMPLOYEE',
+          'PHASE5TEST,EMPLOYEE',?,1,'2026-01-01','2026-12-31',0,2,6,4,4,1,NULL,CURRENT_TIMESTAMP(3))`,
+        [profileId, userId],
+      );
+      for (const incident of [
+        { date: "2026-01-01", code: "V" },
+        { date: "2026-02-01", code: "S" },
+      ]) {
+        await run(
+          `INSERT INTO attendance_leave_incidents
+           (id,profile_id,incident_date,code,leave_type,credited_days,synced_at)
+           VALUES (?,?,?,?,?,1,CURRENT_TIMESTAMP(3))`,
+          [
+            randomUUID(),
+            profileId,
+            incident.date,
+            incident.code,
+            attendanceLeaveType(incident.code),
+          ],
+        );
+      }
+
+      const v2OperationId = randomUUID();
+      const v2Response = await sendFixture("records-v2.xlsm", v2OperationId, baseVersionId);
+      expect(v2Response.status).toBe(200);
+      const v2 = await v2Response.json();
+      expect(v2).toMatchObject({
+        status: "WORKBOOK_SYNCED",
+        recordSync: { status: "APPLIED" },
+      });
+      expect(v2.sha256).toBe(hashes.get("records-v2.xlsm"));
+      const [v2Row] = await all<
+        Array<import("mysql2/promise").RowDataPacket & { id: string; version_number: number }>
+      >(
+        "SELECT id,version_number FROM attendance_workbook_versions WHERE workbook_id=? ORDER BY version_number DESC LIMIT 1",
+        [workbookId],
+      );
+      expect(v2Row?.version_number).toBe(2);
+      const [profile] = await all<
+        Array<
+          import("mysql2/promise").RowDataPacket & {
+            leaves_this_year: string;
+            remaining_el: string;
+            remaining_sl: string;
+            remaining_vl: string;
+            remaining_bl: string;
+          }
+        >
+      >(
+        `SELECT leaves_this_year,remaining_el,remaining_sl,remaining_vl,remaining_bl
+         FROM hr_sheet_profiles WHERE id=?`,
+        [profileId],
+      );
+      expect([
+        Number(profile!.leaves_this_year),
+        Number(profile!.remaining_el),
+        Number(profile!.remaining_sl),
+        Number(profile!.remaining_vl),
+        Number(profile!.remaining_bl),
+      ]).toEqual([3, 5, 4, 4, 1]);
+
+      const duplicateResponse = await sendFixture("records-v2.xlsm", randomUUID(), v2.versionId);
+      expect(duplicateResponse.status).toBe(200);
+      expect(await duplicateResponse.json()).toMatchObject({
+        status: "WORKBOOK_SYNCED",
+        recordSync: { status: "APPLIED" },
+        duplicate: true,
+      });
+      const [afterDuplicate] = await all<
+        Array<
+          import("mysql2/promise").RowDataPacket & {
+            leaves_this_year: string;
+            remaining_el: string;
+            remaining_sl: string;
+            remaining_vl: string;
+            remaining_bl: string;
+          }
+        >
+      >(
+        `SELECT leaves_this_year,remaining_el,remaining_sl,remaining_vl,remaining_bl
+         FROM hr_sheet_profiles WHERE id=?`,
+        [profileId],
+      );
+      expect([
+        Number(afterDuplicate!.leaves_this_year),
+        Number(afterDuplicate!.remaining_el),
+        Number(afterDuplicate!.remaining_sl),
+        Number(afterDuplicate!.remaining_vl),
+        Number(afterDuplicate!.remaining_bl),
+      ]).toEqual([3, 5, 4, 4, 1]);
+
+      const v3Response = await sendFixture("records-v3.xlsm", randomUUID(), v2.versionId);
+      expect(v3Response.status).toBe(200);
+      const v3 = await v3Response.json();
+      expect(v3).toMatchObject({
+        status: "WORKBOOK_SYNCED",
+        recordSync: { status: "APPLIED" },
+      });
+      expect(v3.sha256).toBe(hashes.get("records-v3.xlsm"));
+      const [active] = await all<Array<import("mysql2/promise").RowDataPacket & { count: number }>>(
+        "SELECT COUNT(*) AS count FROM attendance_leave_incidents WHERE profile_id=? AND is_active=1",
+        [profileId],
+      );
+      expect(active?.count).toBe(2);
+      phase5Session.userId = userId;
+      phase5Session.email = email;
+      const { getMyAttendance, getAttendanceAdmin } = await import("@/server/attendance");
+      const portal = await getMyAttendance();
+      expect(portal.profile).toMatchObject({
+        leavesThisYear: 2,
+        remainingEl: 5,
+        remainingSl: 5,
+        remainingVl: 4,
+        remainingBl: 1,
+      });
+      phase5Session.role = "HRDO_ADMIN";
+      const dashboard = await getAttendanceAdmin();
+      expect(dashboard.employees.find((employee) => employee.id === profileId)).toMatchObject({
+        leavesThisYear: 2,
+        remainingEl: 5,
+        remainingSl: 5,
+        remainingVl: 4,
+        remainingBl: 1,
+        incidents: [
+          { date: "2026-02-02", code: "V" },
+          { date: "2026-01-01", code: "E" },
+        ],
+      });
+      phase5Session.role = "EMPLOYEE";
+
+      const invalidResponse = await sendFixture("records-invalid.xlsm", randomUUID(), v3.versionId);
+      expect(invalidResponse.status).toBe(200);
+      const invalid = await invalidResponse.json();
+      expect(invalid).toMatchObject({
+        status: "WORKBOOK_SYNCED",
+        recordSync: { status: "PENDING_VALIDATION" },
+      });
+      const [invalidVersion] = await all<
+        Array<import("mysql2/promise").RowDataPacket & { id: string }>
+      >(
+        "SELECT id FROM attendance_workbook_versions WHERE workbook_id=? ORDER BY version_number DESC LIMIT 1",
+        [workbookId],
+      );
+      const [invalidAudit] = await all<
+        Array<import("mysql2/promise").RowDataPacket & { event_type: string }>
+      >("SELECT event_type FROM attendance_workbook_sync_audit_events WHERE event_key=?", [
+        `records:${invalidVersion!.id}`,
+      ]);
+      expect(invalidAudit?.event_type).toBe("BLOCKED");
+    } finally {
+      await run(
+        `DELETE FROM attendance_incident_responses
+         WHERE incident_id IN (SELECT id FROM attendance_leave_incidents WHERE profile_id=?)`,
+        [profileId],
+      );
+      await run("DELETE FROM attendance_leave_incidents WHERE profile_id=?", [profileId]);
+      await run("DELETE FROM attendance_workbook_sync_audit_events WHERE actor_id=?", [userId]);
+      await run("DELETE FROM hr_sheet_profiles WHERE id=?", [profileId]);
+      await run("DELETE FROM attendance_workbook_connector_operations WHERE connector_id=?", [
+        connectorId,
+      ]);
+      await run("DELETE FROM attendance_workbook_connectors WHERE id=?", [connectorId]);
+      await run("DELETE FROM attendance_workbook_versions WHERE workbook_id=?", [workbookId]);
+      await run("DELETE FROM attendance_workbook_registry WHERE id=?", [workbookId]);
+      await run("DELETE FROM attendance_workbook_cycles WHERE id=?", [cycleId]);
+      await run("DELETE FROM users WHERE id=?", [userId]);
+      await rm(workbookDirectory, { recursive: true, force: true });
+      phase5Session.userId = "";
+      phase5Session.email = "";
+      phase5Session.role = "EMPLOYEE";
+    }
+  },
+  60_000,
 );

@@ -649,6 +649,24 @@ export const listAttendanceWorkbookRegistryFn = createServerFn({ method: "POST" 
     ),
   );
 
+export const previewAttendanceEmployeeReconciliationFn = createServerFn({ method: "POST" })
+  .validator((input: unknown) => input)
+  .handler(async () =>
+    runSafely(async () =>
+      (
+        await import("./server/attendance-employee-reconciliation")
+      ).previewAttendanceEmployeeReconciliation(),
+    ),
+  );
+
+export const applyHrEmployeeMappingActionFn = createServerFn({ method: "POST" })
+  .validator((input: unknown) => input)
+  .handler(async ({ data }) =>
+    runSafely(async () =>
+      (await import("./server/attendance-employee-mapping")).applyHrEmployeeMappingAction(data),
+    ),
+  );
+
 export const listAttendanceTrackersFn = createServerFn({ method: "POST" }).handler(async () =>
   runSafely(async () =>
     (await import("./server/attendance-workbook-registry")).listAttendanceTrackers(),

@@ -29,6 +29,7 @@ try {
     "20261202-attendance-workbook-connector.sql",
     "20261203-attendance-workbook-launch.sql",
     "20261204-attendance-excel-devices.sql",
+    "20261204-leave-sync-recovery.sql",
   ]) {
     await connection.query(readFileSync(new URL(`./migrations/${file}`, import.meta.url), "utf8"));
   }

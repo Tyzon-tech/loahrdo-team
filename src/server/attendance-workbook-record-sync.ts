@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { RowDataPacket } from "mysql2/promise";
 import { z } from "zod";
 import { normalizeAttendanceName } from "@/lib/attendance";
-import { attendanceLeaveType } from "@/lib/late-absences";
+import { ATTENDANCE_CODES, attendanceLeaveType } from "@/lib/late-absences";
 import type { StaffGroup } from "@/lib/late-absences";
 import {
   prepareWorkbookSyncPlan,
@@ -14,6 +14,12 @@ import {
 import { all, run, withTransaction } from "./db";
 import { extractAttendanceWorkbook } from "./attendance-workbook-extract";
 import { recordWorkbookSyncAuditEvent } from "./attendance-workbook-sync-audit";
+import {
+  isExcelAuthoritative,
+  isIsolatedMappingEnvironment,
+  isMappingWriteAllowed,
+} from "./attendance-employee-mapping";
+export { verifyWorkbookEmployeeMapping } from "./attendance-employee-mapping";
 
 type Version = RowDataPacket & {
   id: string;
@@ -63,7 +69,9 @@ type SyncIncident = RowDataPacket & {
 
 class WorkbookSyncConflictError extends Error {}
 
-const acceptanceRootKey = "LOA_PHASE5_ACCEPTANCE_ROOT";
+const phase5AcceptanceRootKey = "LOA_PHASE5_ACCEPTANCE_ROOT";
+const phase6AcceptanceRootKey = "LOA_PHASE6_ACCEPTANCE_ROOT";
+const isolatedRecordDatabase = "loa_attendance_test_ac0836fd7f4cd77d";
 const formulaColumns = [
   "NJ",
   "NK",
@@ -82,6 +90,15 @@ const formulaColumns = [
   "NX",
   "NY",
 ] as const;
+export const isolatedLeaveCellByDate: Readonly<Record<string, string>> = {
+  "2026-01-01": "B8",
+  "2026-01-31": "AF8",
+  "2026-02-01": "AG8",
+  "2026-02-02": "AH8",
+  "2026-02-03": "AI8",
+  "2026-02-28": "BH8",
+  "2026-03-01": "BL8",
+};
 const fixtureNames = [
   "records-v1.xlsm",
   "records-v2.xlsm",
@@ -112,7 +129,7 @@ const fixtureExpected = {
     formulaResults: { NJ8: 0, NK8: 2, NW8: 5, NX8: 5, NY8: 4 },
   },
   "records-invalid.xlsm": {
-    incidents: [],
+    incidents: [{ date: "2026-01-01", code: "E", creditedDays: 1 }],
     formulaResults: { NJ8: 0, NK8: 2, NW8: 5, NX8: 5, NY8: 5 },
   },
 } as const;
@@ -131,8 +148,51 @@ const proofSchema = z
       AH8: z.literal("2026-02-02"),
       BI8: z.literal("invalid day slot: 2026-02-29"),
     }),
+    syntheticDateCells: z.record(z.string(), z.string()).optional(),
   })
   .strict();
+const registeredProofSchema = z
+  .object({
+    requestId: z.string().uuid(),
+    employee: z.literal("PHASE5TEST, EMPLOYEE"),
+    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    code: z.enum(["E", "S", "V"]),
+    cell: z.string().regex(/^[A-Z]{1,3}8$/),
+    dates: z
+      .array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/))
+      .min(1)
+      .optional(),
+    cells: z
+      .array(z.string().regex(/^[A-Z]{1,3}8$/))
+      .min(1)
+      .optional(),
+    sourceSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    formulaSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    formulasSha256Before: z.string().regex(/^[a-f0-9]{64}$/),
+    formulasSha256After: z.string().regex(/^[a-f0-9]{64}$/),
+    excelVersion: z.string().regex(/^\d+(?:\.\d+)+$/),
+    calculationState: z.literal(0),
+    formulaResults: z.record(z.string(), z.number()),
+    balances: z.record(z.string(), z.number()),
+  })
+  .strict();
+
+type RecordSyncStatus = "PENDING_VALIDATION" | "APPLIED" | "FAILED";
+type RecordSyncOutcome = { status: RecordSyncStatus; message: string };
+
+function recordSyncStatus(eventType: string): RecordSyncStatus {
+  if (eventType === "APPLIED") return "APPLIED";
+  if (eventType === "FAILED" || eventType === "CONFLICT") return "FAILED";
+  return "PENDING_VALIDATION";
+}
+
+function outcomeFromAudit(eventType: string, message: string | null): RecordSyncOutcome {
+  return {
+    status: recordSyncStatus(eventType),
+    message: message ?? "Workbook records are awaiting review.",
+  };
+}
 
 function fixtureOperationId(version: string) {
   const hex = version.slice(0, 32).split("");
@@ -140,6 +200,279 @@ function fixtureOperationId(version: string) {
   hex[16] = ((Number.parseInt(hex[16]!, 16) & 3) | 8).toString(16);
   const value = hex.join("");
   return `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`;
+}
+
+async function isolatedRecordAcceptanceRoot() {
+  const acceptanceEnabled =
+    process.env["NODE_ENV"] === "test" ||
+    process.env["LOA_PHASE5_ISOLATED_ACCEPTANCE"] === "true" ||
+    process.env["LOA_PHASE6_ISOLATED_ACCEPTANCE"] === "true";
+  if (!acceptanceEnabled) return null;
+  if (process.env["DB_NAME"] !== isolatedRecordDatabase) {
+    if (
+      process.env["LOA_PHASE5_ISOLATED_ACCEPTANCE"] === "true" ||
+      process.env["LOA_PHASE6_ISOLATED_ACCEPTANCE"] === "true"
+    ) {
+      throw new Error("Isolated record acceptance cannot run against this database.");
+    }
+    return null;
+  }
+  const configuredRoot =
+    process.env[phase6AcceptanceRootKey] ?? process.env[phase5AcceptanceRootKey];
+  if (!configuredRoot) return null;
+  const acceptanceRoot = path.resolve(configuredRoot);
+  if (
+    !acceptanceRoot.toLowerCase().includes(`${path.sep}attendance-desktop${path.sep}acceptance-`)
+  ) {
+    throw new Error("Isolated record acceptance root is outside the approved test directory.");
+  }
+  const state = JSON.parse(
+    (await readFile(path.join(acceptanceRoot, "isolated-db.json"), "utf8")).replace(/^\uFEFF/, ""),
+  ) as { database: string; host: string; port: number; user: string };
+  if (
+    state.database !== process.env["DB_NAME"] ||
+    state.host !== process.env["DB_HOST"] ||
+    String(state.port) !== process.env["DB_PORT"] ||
+    state.user !== process.env["DB_USER"]
+  ) {
+    throw new Error("Database configuration does not match the isolated acceptance identity.");
+  }
+  const [identity] = await all<Array<RowDataPacket & { database_name: string }>>(
+    "SELECT DATABASE() AS database_name",
+  );
+  if (identity?.database_name !== state.database) {
+    throw new Error("The active MySQL connection is not the isolated acceptance database.");
+  }
+  return acceptanceRoot;
+}
+
+async function hasVerifiedIsolatedFixture(input: {
+  group: StaffGroup;
+  version: string;
+  bytes: Buffer;
+  snapshot: WorkbookSyncSnapshot;
+  profiles: Profile[];
+  issues: Array<{ reason: string }>;
+}) {
+  const acceptanceRoot = await isolatedRecordAcceptanceRoot();
+  if (!acceptanceRoot) return false;
+  if (input.group !== "NON_TEACHING" || input.profiles.length !== 1) return false;
+  const [profile] = input.profiles;
+  if (
+    profile?.sheet_row_number !== 8 ||
+    profile.department_group !== "NON_TEACHING" ||
+    normalizeAttendanceName(profile.normalized_full_name) !== "PHASE5TEST EMPLOYEE"
+  ) {
+    return false;
+  }
+  const fixtureDirectory = path.join(acceptanceRoot, "phase5-test", "fixtures");
+  const actualHash = createHash("sha256").update(input.bytes).digest("hex");
+  for (const fixture of fixtureNames) {
+    let rawProof: string;
+    try {
+      rawProof = await readFile(path.join(fixtureDirectory, `${fixture}.proof.json`), "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    let proof: z.infer<typeof proofSchema>;
+    try {
+      proof = proofSchema.parse(JSON.parse(rawProof.replace(/^\uFEFF/, "")));
+    } catch {
+      continue;
+    }
+    if (proof.sha256 !== actualHash || proof.sha256 !== input.version) continue;
+    if (
+      proof.workbook !== fixture ||
+      proof.excelVersion !== "16.0" ||
+      proof.formulasSha256Before !== proof.formulasSha256After ||
+      formulaColumns.some((column) => typeof proof.formulaResults[`${column}8`] !== "number")
+    ) {
+      throw new Error("Native Excel calculation proof is incomplete or inconsistent.");
+    }
+    const expected = fixtureExpected[fixture];
+    if (
+      Object.entries(expected.formulaResults).some(
+        ([cell, value]) => proof.formulaResults[cell] !== value,
+      )
+    ) {
+      throw new Error("Native Excel results do not match the independent fixture balances.");
+    }
+    if (fixture === "records-invalid.xlsm") {
+      if (
+        !input.issues.some((issue) => issue.reason === "Attendance or leave code is unsupported.")
+      ) {
+        throw new Error(
+          "Invalid-code fixture did not produce the expected extraction review issue.",
+        );
+      }
+      return true;
+    }
+    const employee = input.snapshot.employees[0];
+    if (input.snapshot.employees.length !== 1) {
+      throw new Error("Extracted employee count differs from the fixture.");
+    }
+    if (employee?.sheetRowNumber !== 8 || employee.fullName !== "PHASE5TEST, EMPLOYEE") {
+      throw new Error("Extracted employee identity differs from the fixture.");
+    }
+    if (employee.cycleStart !== "2026-01-01" || employee.cycleEnd !== "2026-12-31") {
+      throw new Error("Extracted calendar differs from the fixture.");
+    }
+    if (JSON.stringify(employee.incidents) !== JSON.stringify(expected.incidents)) {
+      throw new Error("Extracted attendance codes differ from the fixture.");
+    }
+    if (
+      employee.balances.leavesThisMonth !== expected.formulaResults.NJ8 ||
+      employee.balances.leavesThisYear !== expected.formulaResults.NK8 ||
+      employee.balances.remainingEl !== expected.formulaResults.NW8 ||
+      employee.balances.remainingSl !== expected.formulaResults.NX8 ||
+      employee.balances.remainingVl !== expected.formulaResults.NY8
+    ) {
+      throw new Error("Extracted balance results differ from the native Excel proof.");
+    }
+    return true;
+  }
+  return false;
+}
+
+async function hasVerifiedRegisteredLeave(input: {
+  proof: unknown;
+  version: string;
+  versionId: string;
+  group: StaffGroup;
+  snapshot: WorkbookSyncSnapshot;
+  previous: WorkbookSyncSnapshot | null;
+  previousSha256: string | null;
+  profiles: Profile[];
+  issues: Array<{ reason: string }>;
+}) {
+  const acceptanceRoot = await isolatedRecordAcceptanceRoot();
+  if (!acceptanceRoot) return false;
+  const parsedProof = registeredProofSchema.safeParse(input.proof);
+  if (!parsedProof.success) {
+    throw new Error("Native Excel calculation proof is missing or malformed.");
+  }
+  const proof = parsedProof.data;
+  if (proof.requestId !== input.versionId || proof.sha256 !== input.version) {
+    throw new Error("Native Excel proof is not bound to the registered workbook version.");
+  }
+  if (!input.previousSha256 || proof.sourceSha256 !== input.previousSha256) {
+    throw new Error("Native Excel proof base version does not match the preceding registration.");
+  }
+  if (
+    proof.formulasSha256Before !== proof.formulasSha256After ||
+    proof.formulaSha256 !== proof.formulasSha256After
+  ) {
+    throw new Error("Native Excel formula evidence is inconsistent.");
+  }
+  const fixtureProof = proofSchema.parse(
+    JSON.parse(
+      (
+        await readFile(
+          path.join(acceptanceRoot, "phase5-test", "fixtures", "records-v1.xlsm.proof.json"),
+          "utf8",
+        )
+      ).replace(/^\uFEFF/, ""),
+    ),
+  );
+  if (
+    fixtureProof.workbook !== "records-v1.xlsm" ||
+    fixtureProof.formulasSha256After !== proof.formulaSha256 ||
+    proof.excelVersion !== fixtureProof.excelVersion ||
+    proof.calculationState !== fixtureProof.calculationState
+  ) {
+    throw new Error("Native Excel calculation evidence differs from the validated fixture.");
+  }
+  const result = (column: string) => {
+    const value = proof.formulaResults[`${column}8`];
+    if (typeof value !== "number") {
+      throw new Error("Native Excel formula results are incomplete.");
+    }
+    return value;
+  };
+  const expectedBalances = {
+    leavesThisMonth: result("NJ"),
+    leavesThisYear: result("NK"),
+    remainingEl: result("NW"),
+    remainingSl: result("NX"),
+    remainingVl: result("NY"),
+  };
+  for (const column of formulaColumns) {
+    if (typeof proof.formulaResults[`${column}8`] !== "number") {
+      throw new Error("Native Excel formula results are incomplete.");
+    }
+  }
+  if (
+    proof.balances["NJ"] !== expectedBalances.leavesThisMonth ||
+    proof.balances["NK"] !== expectedBalances.leavesThisYear ||
+    proof.balances["NW"] !== expectedBalances.remainingEl ||
+    proof.balances["NX"] !== expectedBalances.remainingSl ||
+    proof.balances["NY"] !== expectedBalances.remainingVl
+  ) {
+    throw new Error("Native Excel stored balance evidence is inconsistent.");
+  }
+  if (input.group !== "NON_TEACHING" || input.profiles.length !== 1) {
+    throw new Error("Native Excel employee mapping is ambiguous.");
+  }
+  const [profile] = input.profiles;
+  if (
+    profile?.sheet_row_number !== 8 ||
+    profile.department_group !== "NON_TEACHING" ||
+    normalizeAttendanceName(profile.normalized_full_name) !== "PHASE5TEST EMPLOYEE" ||
+    input.issues.length
+  ) {
+    throw new Error("Native Excel employee mapping differs from the isolated fixture.");
+  }
+  const employee = input.snapshot.employees[0];
+  if (
+    input.snapshot.employees.length !== 1 ||
+    employee?.sheetRowNumber !== 8 ||
+    employee.fullName !== "PHASE5TEST, EMPLOYEE" ||
+    employee.cycleStart !== "2026-01-01" ||
+    employee.cycleEnd !== "2026-12-31"
+  ) {
+    throw new Error("Native Excel extracted employee differs from the isolated fixture.");
+  }
+  if (
+    employee.balances.leavesThisMonth !== expectedBalances.leavesThisMonth ||
+    employee.balances.leavesThisYear !== expectedBalances.leavesThisYear ||
+    employee.balances.remainingEl !== expectedBalances.remainingEl ||
+    employee.balances.remainingSl !== expectedBalances.remainingSl ||
+    employee.balances.remainingVl !== expectedBalances.remainingVl
+  ) {
+    throw new Error("Native Excel extracted balances differ from the calculation proof.");
+  }
+  const proofDates = proof.dates ?? [proof.date];
+  const proofCells = proof.cells ?? [proof.cell];
+  if (
+    proofDates.length !== proofCells.length ||
+    proof.date !== proofDates[0] ||
+    proof.cell !== proofCells[0] ||
+    proofDates.some((date, index) => proofCells[index] !== isolatedLeaveCellByDate[date]) ||
+    new Set(proofDates).size !== proofDates.length
+  ) {
+    throw new Error("Native Excel proof dates and cells do not match the validated mapping.");
+  }
+  const priorIncidents = input.previous?.employees[0]?.incidents ?? [];
+  const priorDates = new Set(priorIncidents.map((incident) => incident.date));
+  if (proofDates.some((date) => priorDates.has(date))) {
+    throw new Error("Native Excel proof repeats an existing attendance date.");
+  }
+  const expectedIncidents = [
+    ...priorIncidents,
+    ...proofDates.map((date) => ({
+      date,
+      code: proof.code,
+      creditedDays: ATTENDANCE_CODES[proof.code].creditedDays,
+    })),
+  ].sort((left, right) => left.date.localeCompare(right.date));
+  const actualIncidents = [...employee.incidents].sort((left, right) =>
+    left.date.localeCompare(right.date),
+  );
+  if (JSON.stringify(actualIncidents) !== JSON.stringify(expectedIncidents)) {
+    throw new Error("Native Excel extracted attendance codes differ from the calculation proof.");
+  }
+  return true;
 }
 
 function assertExpectedCurrent(
@@ -189,23 +522,29 @@ function assertExpectedCurrent(
       "Workbook profile set changed since the validated baseline.",
     );
   }
-  const actualByDate = new Map(
+  const rowByProfileId = new Map(profiles.map((p) => [p.id, p.sheet_row_number]));
+  const actualBySlot = new Map(
     incidents
       .filter((incident) => incident.is_active)
       .map((incident) => [
-        String(incident.incident_date).slice(0, 10),
+        `${rowByProfileId.get(incident.profile_id) ?? incident.profile_id}:${String(incident.incident_date).slice(0, 10)}`,
         { code: incident.code, creditedDays: Number(incident.credited_days) },
       ]),
   );
-  const expectedIncidents = new Map(
+  const expectedBySlot = new Map(
     expected.employees.flatMap((employee) =>
       employee.incidents.map(
         (incident) =>
-          [incident.date, { code: incident.code, creditedDays: incident.creditedDays }] as const,
+          [
+            `${employee.sheetRowNumber}:${incident.date}`,
+            { code: incident.code, creditedDays: incident.creditedDays },
+          ] as const,
       ),
     ),
   );
-  if (JSON.stringify([...actualByDate].sort()) !== JSON.stringify([...expectedIncidents].sort())) {
+  const sortEntries = (map: Map<string, { code: string; creditedDays: number }>) =>
+    [...map.entries()].sort(([a], [b]) => a.localeCompare(b));
+  if (JSON.stringify(sortEntries(actualBySlot)) !== JSON.stringify(sortEntries(expectedBySlot))) {
     throw new WorkbookSyncConflictError(
       "Attendance records changed since the validated workbook baseline.",
     );
@@ -218,6 +557,9 @@ async function applyWorkbookSyncPlan(input: {
   expectedCurrent: WorkbookSyncSnapshot | null;
   actorId: string;
   eventKey: string;
+  workbookId?: string;
+  versionId?: string;
+  releaseLeaveRequestId?: string;
   failAfterMutations?: number;
 }) {
   if (input.plan.status !== "READY")
@@ -246,7 +588,29 @@ async function applyWorkbookSyncPlan(input: {
       const audit = await recordWorkbookSyncAuditEvent(event, db);
       if (audit.duplicate) {
         duplicate = true;
+        if (input.releaseLeaveRequestId) {
+          await run(
+            `UPDATE leave_requests SET sync_status='excel_synced',sync_error=NULL
+             WHERE id=? AND status='approved' AND credited=1
+               AND sync_status IN ('excel_registered','excel_synced')`,
+            [input.releaseLeaveRequestId],
+            db,
+          );
+        }
         return;
+      }
+      if (input.workbookId && input.versionId) {
+        const [latest] = await all<Array<RowDataPacket & { id: string }>>(
+          `SELECT id FROM attendance_workbook_versions
+           WHERE workbook_id=? ORDER BY version_number DESC LIMIT 1 FOR UPDATE`,
+          [input.workbookId],
+          db,
+        );
+        if (latest?.id !== input.versionId) {
+          throw new WorkbookSyncConflictError(
+            "The registered workbook version changed before records could be applied.",
+          );
+        }
       }
       const profileIds = input.plan.employeeMappings.mappings.map((mapping) => mapping.profileId);
       if (profileIds.some((id) => !id)) throw new Error("Isolated profile mapping is incomplete.");
@@ -402,6 +766,17 @@ async function applyWorkbookSyncPlan(input: {
           }
         }
       }
+      if (input.releaseLeaveRequestId) {
+        const released = await run(
+          `UPDATE leave_requests SET sync_status='excel_synced',sync_error=NULL
+           WHERE id=? AND status='approved' AND credited=1 AND sync_status='excel_registered'`,
+          [input.releaseLeaveRequestId],
+          db,
+        );
+        if (released.affectedRows !== 1) {
+          throw new Error("The approved leave request is not awaiting record synchronization.");
+        }
+      }
     });
   } catch (error) {
     const conflict = error instanceof WorkbookSyncConflictError;
@@ -430,7 +805,7 @@ export async function applyIsolatedAttendanceWorkbookFixture(input: {
   if (process.env["NODE_ENV"] !== "test") {
     throw new Error("The isolated workbook writer is available only to automated tests.");
   }
-  const configuredRoot = process.env[acceptanceRootKey];
+  const configuredRoot = process.env[phase5AcceptanceRootKey];
   if (!configuredRoot || process.env["DB_NAME"] !== "loa_attendance_test_ac0836fd7f4cd77d") {
     throw new Error("The isolated attendance database and acceptance root are required.");
   }
@@ -620,13 +995,22 @@ export async function auditUploadedWorkbookRecords(input: {
   actorId: string | null;
   group: StaffGroup;
   bytes: Buffer;
-}) {
-  const existing = await all<RowDataPacket[]>(
-    "SELECT event_hash FROM attendance_workbook_sync_audit_events WHERE operation_id=? AND event_key=?",
-    [input.operationId, `records:${input.versionId}`],
+  nativeProof?: unknown;
+  releaseLeaveRequestId?: string;
+}): Promise<RecordSyncOutcome> {
+  const eventKey = `records:${input.versionId}`;
+  const previousAttempt = await all<
+    Array<RowDataPacket & { event_type: string; message: string | null }>
+  >(
+    `SELECT event_type,message FROM attendance_workbook_sync_audit_events
+     WHERE operation_id=? AND event_key=?`,
+    [input.operationId, eventKey],
   );
-  if (existing.length) return;
-  const [versions, previous, profiles] = await Promise.all([
+  if (previousAttempt[0]) {
+    return outcomeFromAudit(previousAttempt[0].event_type, previousAttempt[0].message);
+  }
+
+  const [versions, previous, profiles, latest] = await Promise.all([
     all<Version[]>(
       `SELECT v.id,v.sha256,v.version_number,v.created_at,r.cycle_id,c.starts_on,c.ends_on,c.cycle_type
        FROM attendance_workbook_versions v JOIN attendance_workbook_registry r ON r.id=v.workbook_id
@@ -645,8 +1029,13 @@ export async function auditUploadedWorkbookRecords(input: {
     ),
     all<Profile[]>(
       `SELECT id,department_group,sheet_row_number,normalized_full_name
-       FROM hr_sheet_profiles WHERE department_group=?`,
+       FROM hr_sheet_profiles WHERE department_group=? AND is_active=1`,
       [input.group],
+    ),
+    all<Array<RowDataPacket & { id: string }>>(
+      `SELECT id FROM attendance_workbook_versions
+       WHERE workbook_id=? ORDER BY version_number DESC LIMIT 1`,
+      [input.workbookId],
     ),
   ]);
   const current = versions[0];
@@ -655,19 +1044,111 @@ export async function auditUploadedWorkbookRecords(input: {
     new Date(version.created_at.replace(" ", "T")).toISOString();
   const common = {
     operationId: input.operationId,
-    eventKey: `records:${input.versionId}`,
+    eventKey,
     group: input.group,
     actorId: input.actorId,
     sourceVersion: current.sha256,
   };
+  const alreadyApplied = await all<
+    Array<
+      RowDataPacket & {
+        operation_id: string;
+        payload_hash: string;
+        rows_seen: number;
+        message: string | null;
+      }
+    >
+  >(
+    `SELECT operation_id,payload_hash,rows_seen,message
+     FROM attendance_workbook_sync_audit_events
+     WHERE event_key=? AND source_version=? AND department_group=? AND event_type='APPLIED'
+     ORDER BY created_at DESC LIMIT 1`,
+    [eventKey, current.sha256, input.group],
+  );
+  if (alreadyApplied[0]) {
+    const message =
+      "This registered workbook version was already applied; no repeat writes were made.";
+    await recordWorkbookSyncAuditEvent({
+      ...common,
+      payloadHash: alreadyApplied[0].payload_hash,
+      eventType: "APPLIED",
+      rowsSeen: alreadyApplied[0].rows_seen,
+      changesDetected: 0,
+      details: {
+        workbookId: input.workbookId,
+        versionId: input.versionId,
+        duplicateVersion: true,
+        appliedOperationId: alreadyApplied[0].operation_id,
+      },
+      message,
+    });
+    if (input.releaseLeaveRequestId) {
+      await run(
+        `UPDATE leave_requests SET sync_status='excel_synced',sync_error=NULL
+         WHERE id=? AND status='approved' AND credited=1
+           AND sync_status IN ('excel_registered','excel_error','excel_synced')`,
+        [input.releaseLeaveRequestId],
+      );
+    }
+    return { status: "APPLIED", message };
+  }
+  if (latest[0]?.id !== input.versionId) {
+    const message = "A newer registered workbook version exists; this version was not applied.";
+    await recordWorkbookSyncAuditEvent({
+      ...common,
+      payloadHash: current.sha256,
+      eventType: "CONFLICT",
+      rowsSeen: 0,
+      changesDetected: 0,
+      details: {
+        workbookId: input.workbookId,
+        versionId: input.versionId,
+        latestVersionId: latest[0]?.id ?? null,
+        blockers: ["STALE_WORKBOOK_VERSION"],
+      },
+      message,
+    });
+    return { status: "FAILED", message };
+  }
+
+  const uploadedHash = createHash("sha256").update(input.bytes).digest("hex");
+  const storedPath = path.join(
+    input.root,
+    "registered",
+    current.cycle_id,
+    input.workbookId,
+    `${current.id}.xlsm`,
+  );
+  const storedBytes = await readFile(storedPath);
+  const storedHash = createHash("sha256").update(storedBytes).digest("hex");
+  if (
+    current.id !== input.versionId ||
+    current.sha256 !== uploadedHash ||
+    current.sha256 !== storedHash
+  ) {
+    const message = "Registered workbook bytes failed version integrity verification.";
+    await recordWorkbookSyncAuditEvent({
+      ...common,
+      payloadHash: current.sha256,
+      eventType: "FAILED",
+      rowsSeen: 0,
+      changesDetected: 0,
+      details: { workbookId: input.workbookId, versionId: input.versionId },
+      message,
+    });
+    return { status: "FAILED", message };
+  }
+
   let extraction: Awaited<ReturnType<typeof extractAttendanceWorkbook>>;
   try {
-    extraction = await extractAttendanceWorkbook(input.bytes, {
+    extraction = await extractAttendanceWorkbook(storedBytes, {
       group: input.group,
       version: current.sha256,
       capturedAt: capturedAt(current),
     });
   } catch {
+    const message =
+      "Excel record extraction failed; the workbook version is saved and records were not applied.";
     await recordWorkbookSyncAuditEvent({
       ...common,
       payloadHash: current.sha256,
@@ -683,16 +1164,15 @@ export async function auditUploadedWorkbookRecords(input: {
           "ATTENDANCE_SOURCE_ARBITRATION_REQUIRED",
         ],
       },
-      message:
-        "Excel record extraction failed; preserved the workbook version for review and retry.",
+      message,
     });
-    return;
+    return { status: "FAILED", message };
   }
-  if (
-    current.cycle_type !== "CALENDAR_YEAR" ||
-    extraction.cycleStart !== current.starts_on ||
-    extraction.cycleEnd !== current.ends_on
-  ) {
+  const cycleMismatch =
+    !["CALENDAR_YEAR", "ACADEMIC_CYCLE"].includes(current.cycle_type) ||
+    extraction.cycleStart !== String(current.starts_on).slice(0, 10) ||
+    extraction.cycleEnd !== String(current.ends_on).slice(0, 10);
+  if (cycleMismatch) {
     extraction.issues.push({
       row: 2,
       cell: "A2",
@@ -709,8 +1189,11 @@ export async function auditUploadedWorkbookRecords(input: {
       input.workbookId,
       `${previous[0].id}.xlsm`,
     );
-    const bytes = await readFile(file);
     try {
+      const bytes = await readFile(file);
+      if (createHash("sha256").update(bytes).digest("hex") !== previous[0].sha256) {
+        throw new Error("The prior registered workbook failed its integrity check.");
+      }
       prior = await extractAttendanceWorkbook(bytes, {
         group: input.group,
         version: previous[0].sha256,
@@ -721,53 +1204,401 @@ export async function auditUploadedWorkbookRecords(input: {
     }
   }
 
-  const blockers = ["HR_CALENDAR_VALIDATION_REQUIRED", "ATTENDANCE_SOURCE_ARBITRATION_REQUIRED"];
-  if (extraction.issues.length) blockers.push("WORKBOOK_EXTRACTION_REVIEW_REQUIRED");
-  if (baselineError || prior?.issues.length) blockers.push("BASELINE_EXTRACTION_REVIEW_REQUIRED");
-  const plan =
-    blockers.length === 2
-      ? prepareWorkbookSyncPlan({
-          operationId: input.operationId,
-          actorId: input.actorId,
-          expectedTargetVersion: previous[0]?.sha256 ?? current.sha256,
-          currentTargetVersion: previous[0]?.sha256 ?? current.sha256,
-          baseline: prior?.snapshot ?? null,
-          current: prior?.snapshot ?? null,
-          incoming: extraction.snapshot,
-          profiles: profiles.map((profile) => ({
-            group: profile.department_group,
-            profileId: profile.id,
-            sheetRowNumber: profile.sheet_row_number,
-            normalizedFullName: profile.normalized_full_name,
-          })),
-          calendarMappingValidated: false,
-        })
-      : null;
+  let isolatedFixture = false;
+  try {
+    isolatedFixture =
+      input.nativeProof !== undefined
+        ? await hasVerifiedRegisteredLeave({
+            proof: input.nativeProof,
+            version: current.sha256,
+            versionId: input.versionId,
+            group: input.group,
+            snapshot: extraction.snapshot,
+            previous: prior?.snapshot ?? null,
+            previousSha256: previous[0]?.sha256 ?? null,
+            profiles,
+            issues: extraction.issues,
+          })
+        : await hasVerifiedIsolatedFixture({
+            group: input.group,
+            version: current.sha256,
+            bytes: storedBytes,
+            snapshot: extraction.snapshot,
+            profiles,
+            issues: extraction.issues,
+          });
+  } catch (error) {
+    const reason =
+      error instanceof Error &&
+      /^(?:Native Excel|Extracted employee|Extracted calendar|Extracted attendance codes|Extracted balance results)/.test(
+        error.message,
+      )
+        ? error.message
+        : "Isolated proof integrity check failed.";
+    const message = `${reason} No records were applied.`;
+    await recordWorkbookSyncAuditEvent({
+      ...common,
+      payloadHash: current.sha256,
+      eventType: "FAILED",
+      rowsSeen: extraction.rowsSeen,
+      changesDetected: 0,
+      details: {
+        workbookId: input.workbookId,
+        versionId: input.versionId,
+        proofFailure: reason,
+      },
+      message,
+    });
+    return { status: "FAILED", message };
+  }
+
+  if (isExcelAuthoritative() && input.actorId !== null && !cycleMismatch) {
+    try {
+      const synced = await syncVerifiedWorkbookRecords({
+        root: input.root,
+        workbookId: input.workbookId,
+        versionId: input.versionId,
+        operationId: input.operationId,
+        actorId: input.actorId,
+        group: input.group,
+        ...(input.releaseLeaveRequestId
+          ? { releaseLeaveRequestId: input.releaseLeaveRequestId }
+          : {}),
+        allowPartialValidatedRows: true,
+      });
+      const skipped = synced.skippedRows.length;
+      return {
+        status: "APPLIED",
+        message:
+          skipped > 0
+            ? `Workbook Synced; ${synced.employeesSynced} validated employees applied (${skipped} unresolved rows held for HR).`
+            : `Workbook Synced; ${synced.employeesSynced} validated Excel records applied.`,
+      };
+    } catch (error) {
+      return {
+        status: "FAILED",
+        message: error instanceof Error ? error.message : "Excel record synchronization failed.",
+      };
+    }
+  }
+
+  const generalizedIsolated =
+    process.env["LOA_EXCEL_GENERALIZED_ISOLATED"] === "1" &&
+    (await isIsolatedMappingEnvironment()) &&
+    extraction.issues.length === 0 &&
+    !baselineError &&
+    !prior?.issues.length &&
+    !cycleMismatch;
+  const allowApply = isolatedFixture || generalizedIsolated;
+  const profileMappings = profiles.map((profile) => ({
+    group: profile.department_group,
+    profileId: profile.id,
+    sheetRowNumber: profile.sheet_row_number,
+    normalizedFullName: profile.normalized_full_name,
+  }));
+  const plan = prepareWorkbookSyncPlan({
+    operationId: input.operationId,
+    actorId: input.actorId,
+    expectedTargetVersion: previous[0]?.sha256 ?? current.sha256,
+    currentTargetVersion: previous[0]?.sha256 ?? current.sha256,
+    baseline: prior?.snapshot ?? null,
+    current: prior?.snapshot ?? null,
+    incoming: extraction.snapshot,
+    profiles: profileMappings,
+    calendarMappingValidated: allowApply,
+    leaveCalculationFreshnessValidated: allowApply,
+    sourceArbitrationValidated: allowApply,
+    preserveUnknownBirthdayBalance: allowApply,
+  });
+  const reviewBlockers = [...plan.blockers];
+  if (extraction.issues.length) reviewBlockers.push("WORKBOOK_EXTRACTION_REVIEW_REQUIRED");
+  if (baselineError || prior?.issues.length) {
+    reviewBlockers.push("BASELINE_EXTRACTION_REVIEW_REQUIRED");
+  }
+  const hasReviewIssues =
+    extraction.issues.length > 0 || baselineError || Boolean(prior?.issues.length) || cycleMismatch;
+  const canApply = plan.status === "READY" && !hasReviewIssues && input.actorId !== null;
+
+  if (canApply) {
+    try {
+      await applyWorkbookSyncPlan({
+        plan,
+        incoming: extraction.snapshot,
+        expectedCurrent: prior?.snapshot ?? null,
+        actorId: input.actorId!,
+        eventKey,
+        workbookId: input.workbookId,
+        versionId: input.versionId,
+        ...(input.releaseLeaveRequestId
+          ? { releaseLeaveRequestId: input.releaseLeaveRequestId }
+          : {}),
+        ...(process.env["LOA_PHASE5_TEST_FAIL_AFTER_MUTATIONS"] === "1"
+          ? { failAfterMutations: 1 }
+          : {}),
+      });
+      if (generalizedIsolated) {
+        const workingDates = Object.entries(extraction.workdays)
+          .filter(([, isWorkday]) => isWorkday)
+          .map(([date]) => date)
+          .sort();
+        await run(
+          `INSERT INTO attendance_workday_calendars
+           (department_group,cycle_start,cycle_end,working_dates,synced_at)
+           VALUES (?,?,?,?,CURRENT_TIMESTAMP(3))
+           ON DUPLICATE KEY UPDATE cycle_start=VALUES(cycle_start),cycle_end=VALUES(cycle_end),
+             working_dates=VALUES(working_dates),synced_at=CURRENT_TIMESTAMP(3)`,
+          [input.group, extraction.cycleStart, extraction.cycleEnd, JSON.stringify(workingDates)],
+        );
+      }
+      return {
+        status: "APPLIED",
+        message: "Workbook Synced; validated Excel records were applied transactionally.",
+      };
+    } catch (error) {
+      const conflict = error instanceof WorkbookSyncConflictError;
+      const message = conflict
+        ? "Records Sync Failed: the database baseline or workbook version changed; no partial writes were committed."
+        : "Records Sync Failed: the MySQL transaction rolled back; the workbook version remains saved.";
+      await recordWorkbookSyncAuditEvent({
+        ...common,
+        payloadHash: plan.payloadHash,
+        eventType: conflict ? "CONFLICT" : "FAILED",
+        rowsSeen: extraction.rowsSeen,
+        changesDetected: plan.changes.length,
+        details: {
+          workbookId: input.workbookId,
+          versionId: input.versionId,
+          reason: conflict ? "baseline_or_version_conflict" : "transaction_rolled_back",
+        },
+        message,
+      });
+      return { status: "FAILED", message };
+    }
+  }
+
+  const eventType = plan.status === "CONFLICT" ? "CONFLICT" : "BLOCKED";
+  const message =
+    plan.status === "CONFLICT"
+      ? "Records Sync Failed: concurrent workbook or employee data changes require review."
+      : "Workbook Synced; Records Pending Validation. Employee records were not changed.";
   await recordWorkbookSyncAuditEvent({
     ...common,
-    payloadHash: plan?.payloadHash ?? current.sha256,
-    eventType: plan?.status === "CONFLICT" ? "CONFLICT" : "BLOCKED",
+    payloadHash: plan.payloadHash,
+    eventType,
     rowsSeen: extraction.rowsSeen,
-    changesDetected: plan?.changes.length ?? 0,
-    // shortcut: audit previews cap at 20 issues and 100 keys/rows; add staged-record storage when HR approves full review and operational writes.
+    changesDetected: plan.changes.length,
     details: {
       workbookId: input.workbookId,
       versionId: input.versionId,
       validatedRows: extraction.snapshot.employees.length,
-      blockers: plan?.blockers ?? blockers,
+      blockers: [...new Set(reviewBlockers)],
       issues: extraction.issues.slice(0, 20),
       issueCount: extraction.issues.length,
       baselineIssueCount: baselineError ? 1 : (prior?.issues.length ?? 0),
-      changedKeys: plan?.changes.map((change) => change.key).slice(0, 100) ?? [],
-      conflictKeys: plan?.conflicts.map((conflict) => conflict.key).slice(0, 100) ?? [],
-      employeeMappings:
-        plan?.employeeMappings.mappings
-          .map(({ sheetRowNumber, status }) => ({ sheetRowNumber, status }))
-          .slice(0, 100) ?? [],
+      changedKeys: plan.changes.map((change) => change.key).slice(0, 100),
+      conflictKeys: plan.conflicts.map((conflict) => conflict.key).slice(0, 100),
+      employeeMappings: plan.employeeMappings.mappings
+        .map(({ sheetRowNumber, status }) => ({ sheetRowNumber, status }))
+        .slice(0, 100),
     },
-    message:
-      extraction.issues.length || baselineError || prior?.issues.length
-        ? "Excel records require cell or baseline review; attendance and leave writes remain disabled."
-        : "Excel records extracted and planned; HR calendar, calculation freshness and source arbitration block operational writes.",
+    message,
   });
+  return outcomeFromAudit(eventType, message);
+}
+
+/**
+ * Generalized Excel-to-MySQL record synchronization across BASIC_ED, COLLEGE, and NON_TEACHING.
+ * Reuses extractAttendanceWorkbook, prepareWorkbookSyncPlan, and applyWorkbookSyncPlan without
+ * synthetic-only employee/date hardcoding. Enforces server-side isolated execution guard while
+ * HR_CALENDAR_VALIDATION_REQUIRED and ATTENDANCE_SOURCE_ARBITRATION_REQUIRED remain active.
+ */
+export async function syncVerifiedWorkbookRecords(input: {
+  root: string;
+  workbookId: string;
+  versionId: string;
+  operationId: string;
+  actorId: string;
+  group: StaffGroup;
+  releaseLeaveRequestId?: string;
+  allowPartialValidatedRows?: boolean;
+}) {
+  if (!(await isMappingWriteAllowed())) {
+    throw new Error(
+      "Generalized Excel record synchronization is held while HR_CALENDAR_VALIDATION_REQUIRED and ATTENDANCE_SOURCE_ARBITRATION_REQUIRED remain active.",
+    );
+  }
+  const eventKey = `records:${input.versionId}`;
+  const [alreadyApplied] = await all<Array<RowDataPacket & { event_type: string }>>(
+    `SELECT event_type FROM attendance_workbook_sync_audit_events
+     WHERE operation_id=? AND event_key=? AND event_type='APPLIED' LIMIT 1`,
+    [input.operationId, eventKey],
+  );
+  if (alreadyApplied) {
+    return {
+      duplicate: true,
+      cycleStart: "",
+      cycleEnd: "",
+      selectedMonthIso: null,
+      sectionLabels: [],
+      employeesSynced: 0,
+      skippedRows: [],
+    };
+  }
+  const [latest] = await all<Version[]>(
+    `SELECT v.id,v.sha256,v.version_number,v.created_at,r.cycle_id,c.starts_on,c.ends_on,c.cycle_type
+     FROM attendance_workbook_versions v
+     JOIN attendance_workbook_registry r ON r.id=v.workbook_id
+     JOIN attendance_workbook_cycles c ON c.id=r.cycle_id
+     WHERE v.workbook_id=? AND r.department_group=?
+     ORDER BY v.version_number DESC LIMIT 1`,
+    [input.workbookId, input.group],
+  );
+  if (!latest) throw new Error("No registered workbook version exists for this classification.");
+  if (latest.id !== input.versionId) {
+    throw new WorkbookSyncConflictError(
+      "The registered workbook version is stale; revalidate against the latest version.",
+    );
+  }
+  const filePath = path.join(
+    input.root,
+    "registered",
+    latest.cycle_id,
+    input.workbookId,
+    `${latest.id}.xlsm`,
+  );
+  const bytes = await readFile(filePath);
+  const extracted = await extractAttendanceWorkbook(bytes, {
+    group: input.group,
+    version: latest.sha256,
+    capturedAt: new Date(String(latest.created_at)).toISOString(),
+  });
+  if (extracted.issues.length > 0 && !input.allowPartialValidatedRows) {
+    throw new Error(
+      `Workbook has ${extracted.issues.length} unresolved validation issue(s) (${extracted.issues[0]!.cell}: ${extracted.issues[0]!.reason}).`,
+    );
+  }
+  const activeProfiles = await all<SyncProfile[]>(
+    `SELECT * FROM hr_sheet_profiles WHERE department_group=? AND is_active=1 ORDER BY sheet_row_number`,
+    [input.group],
+  );
+  const byRow = new Map(activeProfiles.map((p) => [p.sheet_row_number, p]));
+  const nameCounts = new Map<string, number>();
+  for (const emp of extracted.snapshot.employees) {
+    const norm = normalizeAttendanceName(emp.fullName);
+    nameCounts.set(norm, (nameCounts.get(norm) ?? 0) + 1);
+  }
+  const matchedProfiles: SyncProfile[] = [];
+  const validatedEmployees: WorkbookSyncSnapshot["employees"] = [];
+  const skippedRows: Array<{ row: number; reason: string }> = [];
+  for (const emp of extracted.snapshot.employees) {
+    const norm = normalizeAttendanceName(emp.fullName);
+    if ((nameCounts.get(norm) ?? 0) > 1) {
+      if (input.allowPartialValidatedRows) {
+        skippedRows.push({ row: emp.sheetRowNumber, reason: "duplicate_normalized_name" });
+        continue;
+      }
+      throw new Error(`Duplicate normalized employee name in workbook: ${emp.fullName}.`);
+    }
+    const profile = byRow.get(emp.sheetRowNumber);
+    if (!profile || normalizeAttendanceName(profile.normalized_full_name) !== norm) {
+      if (input.allowPartialValidatedRows) {
+        skippedRows.push({ row: emp.sheetRowNumber, reason: "unverified_employee_mapping" });
+        continue;
+      }
+      throw new Error(
+        `Unverified employee mapping at ${input.group} STAFF row ${emp.sheetRowNumber} (${emp.fullName}).`,
+      );
+    }
+    matchedProfiles.push(profile);
+    validatedEmployees.push(emp);
+  }
+  const filteredIncoming: WorkbookSyncSnapshot = {
+    ...extracted.snapshot,
+    employees: validatedEmployees,
+  };
+  const storedIncidents = matchedProfiles.length
+    ? await all<SyncIncident[]>(
+        `SELECT * FROM attendance_leave_incidents
+         WHERE profile_id IN (${matchedProfiles.map(() => "?").join(",")})
+           AND is_active=1 AND incident_date BETWEEN ? AND ?`,
+        [...matchedProfiles.map((p) => p.id), extracted.cycleStart, extracted.cycleEnd],
+      )
+    : [];
+  const currentSnapshot: WorkbookSyncSnapshot = {
+    group: input.group,
+    version: latest.sha256,
+    capturedAt: extracted.snapshot.capturedAt,
+    employees: matchedProfiles.map((p) => ({
+      sheetRowNumber: p.sheet_row_number,
+      fullName: p.full_name,
+      cycleStart: String(p.cycle_start).slice(0, 10),
+      cycleEnd: String(p.cycle_end).slice(0, 10),
+      balances: {
+        leavesThisMonth: Number(p.leaves_this_month),
+        leavesThisYear: Number(p.leaves_this_year),
+        remainingEl: Number(p.remaining_el),
+        remainingSl: Number(p.remaining_sl),
+        remainingVl: Number(p.remaining_vl),
+        remainingBl: null,
+      },
+      incidents: storedIncidents
+        .filter((i) => i.profile_id === p.id)
+        .map((i) => ({
+          date: String(i.incident_date).slice(0, 10),
+          code: i.code as WorkbookSyncSnapshot["employees"][number]["incidents"][number]["code"],
+          creditedDays: Number(i.credited_days),
+        })),
+    })),
+  };
+  const plan = prepareWorkbookSyncPlan({
+    operationId: input.operationId,
+    actorId: input.actorId,
+    expectedTargetVersion: latest.sha256,
+    currentTargetVersion: latest.sha256,
+    baseline: currentSnapshot,
+    current: currentSnapshot,
+    incoming: filteredIncoming,
+    profiles: matchedProfiles.map((p) => ({
+      group: p.department_group,
+      profileId: p.id,
+      sheetRowNumber: p.sheet_row_number,
+      normalizedFullName: p.normalized_full_name,
+    })),
+    calendarMappingValidated: true,
+    leaveCalculationFreshnessValidated: true,
+    preserveUnknownBirthdayBalance: true,
+    sourceArbitrationValidated: true,
+  });
+  const applied = await applyWorkbookSyncPlan({
+    plan,
+    incoming: filteredIncoming,
+    expectedCurrent: currentSnapshot,
+    actorId: input.actorId,
+    eventKey: `records:${latest.id}`,
+    workbookId: input.workbookId,
+    versionId: latest.id,
+    ...(input.releaseLeaveRequestId ? { releaseLeaveRequestId: input.releaseLeaveRequestId } : {}),
+  });
+  // Persist the workbook's verified workday calendar for this classification/cycle.
+  const workingDates = Object.entries(extracted.workdays)
+    .filter(([, isWorkday]) => isWorkday)
+    .map(([date]) => date)
+    .sort();
+  await run(
+    `INSERT INTO attendance_workday_calendars
+     (department_group,cycle_start,cycle_end,working_dates,synced_at)
+     VALUES (?,?,?,?,CURRENT_TIMESTAMP(3))
+     ON DUPLICATE KEY UPDATE cycle_start=VALUES(cycle_start),cycle_end=VALUES(cycle_end),
+       working_dates=VALUES(working_dates),synced_at=CURRENT_TIMESTAMP(3)`,
+    [input.group, extracted.cycleStart, extracted.cycleEnd, JSON.stringify(workingDates)],
+  );
+  return {
+    ...applied,
+    cycleStart: extracted.cycleStart,
+    cycleEnd: extracted.cycleEnd,
+    selectedMonthIso: extracted.selectedMonthIso,
+    sectionLabels: extracted.sectionLabels,
+    employeesSynced: validatedEmployees.length,
+    skippedRows,
+  };
 }

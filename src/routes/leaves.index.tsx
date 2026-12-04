@@ -13,11 +13,7 @@ import { unwrap } from "@/lib/api";
 import { attendanceMonths, ATTENDANCE_REFRESH_MS, DEPARTMENT_LABELS } from "@/lib/attendance";
 import { fmtDate, fmtDateTime, fmtRange } from "@/lib/format";
 import { ATTENDANCE_CODES, BASE_ALLOCATION } from "@/lib/late-absences";
-import {
-  listMyAttendanceFn,
-  respondToAttendanceIncidentFn,
-  markAttendanceNotificationReadFn,
-} from "@/server-functions";
+import { listMyAttendanceFn, respondToAttendanceIncidentFn } from "@/server-functions";
 
 const LEAVE_FILTER_CODES = ["S", "V", "M", "P", "B", "E", "SIL", "SP", "HE", "HV", "HS"] as const;
 const ATTENDANCE_FILTER_CODES = ["LATE", "ABSENT"] as const;
@@ -41,7 +37,7 @@ function MyAttendance({ userId }: { userId: string }) {
     queryKey: ["my-attendance", userId],
     queryFn: () => unwrap(listMyAttendanceFn()),
     refetchInterval: ATTENDANCE_REFRESH_MS,
-    refetchIntervalInBackground: true,
+    refetchIntervalInBackground: false,
   });
   if (attendance.isPending) return <LoadingScreen label="Loading your attendance" />;
   if (attendance.isError)
@@ -91,35 +87,23 @@ function MyAttendance({ userId }: { userId: string }) {
     }
   }
 
-  async function readNotification(id: string) {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      await unwrap(markAttendanceNotificationReadFn({ data: id }));
-      await cache.invalidateQueries({ queryKey: ["my-attendance"] });
-    } catch (failure) {
-      setError(
-        failure instanceof Error ? failure.message : "Unable to mark the notification as read.",
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
   const refresh = (
     <div className="flex flex-wrap gap-2">
-      <Button asChild size="sm">
+      <Button asChild className="min-h-10 px-4 text-sm font-medium">
         <Link to="/leaves/requests">Request leave</Link>
       </Button>
-      <Button variant="outline" size="sm" onClick={() => void attendance.refetch()}>
-        <RefreshCw className="mr-2 size-4" aria-hidden />
+      <Button
+        variant="outline"
+        className="min-h-10 px-3.5 text-sm"
+        onClick={() => void attendance.refetch()}
+      >
+        <RefreshCw className="mr-1.5 size-4" aria-hidden />
         Refresh
       </Button>
     </div>
   );
   return (
-    <div className="mx-auto w-full max-w-7xl space-y-5">
+    <div className="mx-auto w-full max-w-6xl space-y-6">
       {!profile?.active && <PageHeader title="My Leaves & Attendance" actions={refresh} />}
       {!profile ? (
         <AttendanceClaimCard pending={Boolean(data.claim)} claim={data.claim} />
@@ -134,18 +118,21 @@ function MyAttendance({ userId }: { userId: string }) {
         <>
           <section
             aria-labelledby="hrdo-summary"
-            className="overflow-hidden rounded-2xl border border-t-4 border-t-primary bg-card shadow-sm"
+            className="overflow-hidden rounded-xl border border-t-4 border-t-primary bg-card"
           >
-            <div className="flex items-center gap-3 px-5 pt-5 sm:px-7 sm:pt-7">
+            <div className="flex flex-wrap items-center gap-3.5 border-b px-6 py-4 sm:px-8">
               <img
                 src="/HRDO%20LOGO.png"
                 alt=""
-                width="44"
-                height="44"
-                className="size-11 shrink-0 object-contain"
+                width="48"
+                height="48"
+                className="size-12 shrink-0 object-contain"
               />
               <div>
-                <h1 id="hrdo-summary" className="text-sm font-semibold tracking-wide">
+                <h1
+                  id="hrdo-summary"
+                  className="text-sm font-semibold tracking-wide text-foreground"
+                >
                   HRDO · Leave summary
                 </h1>
                 <p className="text-xs text-muted-foreground">
@@ -154,25 +141,30 @@ function MyAttendance({ userId }: { userId: string }) {
               </div>
               <div className="ml-auto">{refresh}</div>
             </div>
-            <div className="grid gap-5 px-5 py-5 sm:px-7 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center">
+            <div className="grid gap-6 px-6 py-6 sm:px-8 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center">
               <div>
                 <Greeting key={profile.fullName} name={profile.fullName} />
-                <p className="mt-2 text-sm leading-relaxed">
+                <p className="mt-2 text-base leading-relaxed text-muted-foreground">
                   {profile.leavesThisMonth === 0
                     ? "You have no leave recorded for the month selected in the HR tracker."
                     : `You used ${days(profile.leavesThisMonth)} of leave in the month selected in the HR tracker.`}{" "}
-                  You have used {days(profile.leavesThisYear)} this cycle.
+                  You have used{" "}
+                  <strong className="text-foreground">{days(profile.leavesThisYear)}</strong> this
+                  cycle.
                 </p>
               </div>
-              <div className="rounded-xl bg-primary/5 px-5 py-3 lg:min-w-48">
-                <p className="text-sm font-medium">Available leave</p>
-                <p className="mt-1 text-3xl font-semibold tracking-tight text-primary tabular-nums">
+              <div className="rounded-lg border border-primary/20 bg-primary/[0.04] px-6 py-4 lg:min-w-56">
+                <p className="text-sm font-medium text-muted-foreground">Available leave</p>
+                <p className="mt-1 text-4xl font-bold tracking-tight text-primary tabular-nums">
                   {days(remaining)}
                 </p>
               </div>
             </div>
-            <div className="px-5 sm:px-7">
-              <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-y py-4 text-sm sm:grid-cols-4">
+            <div className="px-6 sm:px-8">
+              <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                Remaining Leave Credits
+              </p>
+              <dl className="grid grid-cols-2 gap-3 pb-5 sm:grid-cols-4 sm:gap-4">
                 {(
                   [
                     ["Emergency", profile.remainingEl],
@@ -181,14 +173,16 @@ function MyAttendance({ userId }: { userId: string }) {
                     ["Birthday", profile.remainingBl],
                   ] as const
                 ).map(([label, balance]) => (
-                  <div key={label}>
-                    <dt className="text-xs text-muted-foreground">{label}</dt>
-                    <dd className="mt-1 text-lg font-semibold tabular-nums">{days(balance)}</dd>
+                  <div key={label} className="rounded-lg border bg-background px-4 py-4">
+                    <dt className="text-sm font-medium text-muted-foreground">{label}</dt>
+                    <dd className="mt-1.5 text-2xl font-bold tracking-tight text-foreground tabular-nums sm:text-3xl">
+                      {days(balance)}
+                    </dd>
                   </div>
                 ))}
               </dl>
-              <details className="py-3 text-sm">
-                <summary className="cursor-pointer font-medium">
+              <details className="border-t py-3.5 text-sm">
+                <summary className="cursor-pointer font-medium text-foreground">
                   Leave cycle and credit details
                 </summary>
                 <p className="mt-2 leading-relaxed text-muted-foreground">
@@ -278,34 +272,10 @@ function MyAttendance({ userId }: { userId: string }) {
               </CardContent>
             </Card>
           )}
-          {data.notifications.some((notice) => !notice.read) && (
-            <Section title="Attendance Notifications">
-              <ul className="divide-y">
-                {data.notifications
-                  .filter((notice) => !notice.read)
-                  .map((notice) => (
-                    <li key={notice.id} className="flex flex-wrap items-center gap-3 py-3 text-sm">
-                      <div className="mr-auto">
-                        <p className="font-medium">{notice.heading}</p>
-                        <p className="mt-1 text-muted-foreground">{notice.body}</p>
-                      </div>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={busy}
-                        onClick={() => void readNotification(notice.id)}
-                      >
-                        Mark as read
-                      </Button>
-                    </li>
-                  ))}
-              </ul>
-            </Section>
-          )}
           <Section
             title="Leave & Attendance History"
             actions={
-              <span className="text-xs text-muted-foreground">{visible.length} records</span>
+              <span className="text-sm text-muted-foreground">{visible.length} records</span>
             }
           >
             <div className="mb-4 flex flex-wrap gap-3">
@@ -355,38 +325,38 @@ function MyAttendance({ userId }: { userId: string }) {
               <EmptyState title="No attendance entries for these filters." />
             ) : (
               <div className="overflow-x-auto rounded-lg border border-border">
-                <table className="data-table w-full min-w-[680px] border-collapse text-left text-sm">
+                <table className="data-table w-full min-w-[680px] border-collapse text-left text-sm sm:text-[15px]">
                   <caption className="sr-only">Your synced leave and attendance history</caption>
-                  <thead className="bg-muted/70 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <thead className="bg-muted/50 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                     <tr>
-                      <th scope="col" className="border-b border-r px-4 py-3">
+                      <th scope="col" className="border-b border-r px-4 py-3.5">
                         Date
                       </th>
-                      <th scope="col" className="border-b border-r px-4 py-3">
+                      <th scope="col" className="border-b border-r px-4 py-3.5">
                         Type
                       </th>
-                      <th scope="col" className="border-b border-r px-4 py-3 text-right">
+                      <th scope="col" className="border-b border-r px-4 py-3.5 text-right">
                         Days
                       </th>
-                      <th scope="col" className="border-b border-r px-4 py-3">
+                      <th scope="col" className="border-b border-r px-4 py-3.5">
                         Status
                       </th>
-                      <th scope="col" className="border-b px-4 py-3">
+                      <th scope="col" className="border-b px-4 py-3.5">
                         Action
                       </th>
                     </tr>
                   </thead>
                   <tbody>
                     {visible.map((log) => (
-                      <tr key={log.id} className="border-b last:border-b-0 hover:bg-muted/30">
-                        <td className="whitespace-nowrap border-r px-4 py-3 font-medium">
+                      <tr key={log.id} className="border-b last:border-b-0 hover:bg-muted/25">
+                        <td className="whitespace-nowrap border-r px-4 py-3.5 font-medium">
                           {fmtDate(log.date)}
                         </td>
-                        <td className="border-r px-4 py-3">{log.leaveType}</td>
-                        <td className="border-r px-4 py-3 text-right tabular-nums">
+                        <td className="border-r px-4 py-3.5">{log.leaveType}</td>
+                        <td className="border-r px-4 py-3.5 text-right tabular-nums">
                           {log.days.toFixed(1)}
                         </td>
-                        <td className="border-r px-4 py-3">
+                        <td className="border-r px-4 py-3.5">
                           <span
                             className={`inline-flex rounded px-2 py-0.5 text-xs font-medium ${["LATE", "ABSENT"].includes(log.code) && !log.acknowledgedAt ? "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200" : "bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200"}`}
                           >

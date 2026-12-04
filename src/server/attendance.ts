@@ -478,6 +478,11 @@ export function authenticateSheetsWebhook(secret: string | null) {
 }
 
 export async function ingestSheetsSnapshot(input: unknown) {
+  if (serverEnvOptional("ATTENDANCE_EXCEL_AUTHORITATIVE") === "true") {
+    throw new AppError(
+      "Google Sheets sync is disabled because registered Excel workbooks are the authoritative source.",
+    );
+  }
   const data = parseInput(sheetsSnapshotSchema, input);
   const capturedAt = sqlTime(data.capturedAt);
   if (Date.parse(data.capturedAt) > Date.now() + 300_000)

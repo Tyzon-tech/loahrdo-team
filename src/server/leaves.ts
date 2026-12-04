@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { RowDataPacket } from "mysql2/promise";
 import { all, run, withTransaction, type Db } from "./db";
 import { requireAttendanceSession } from "./attendance-auth";
@@ -11,6 +12,7 @@ import {
   type AnnualLeaveBalances,
 } from "@/lib/late-absences";
 import {
+  LEAVE_TYPES,
   createLeaveSchema,
   decideLeaveSchema,
   leaveRequestDateError,
@@ -18,6 +20,10 @@ import {
   type LeaveRequest,
 } from "@/lib/leaves";
 import { HRDO_BOOTSTRAP_ADMIN_EMAIL } from "@/lib/hrdo";
+import {
+  processIsolatedLeaveWriteBack,
+  routeIsolatedLeaveApproval,
+} from "./attendance-leave-writeback";
 import { z } from "zod";
 
 type LeaveRow = RowDataPacket &
@@ -99,7 +105,7 @@ async function assertLeaveCreditsAvailable(
   const pendingRequests = await all<
     Array<RowDataPacket & { code: string; dates: string | string[] }>
   >(
-    "SELECT code,dates FROM leave_requests WHERE profile_id=? AND status='approved' AND credited=1 AND sync_status IN ('pending','error')",
+    "SELECT code,dates FROM leave_requests WHERE profile_id=? AND status='approved' AND credited=1 AND sync_status IN ('pending','error','excel_pending','excel_processing','excel_error','excel_written','excel_registered','excel_conflict')",
     [profileId],
     db,
   );
@@ -126,14 +132,30 @@ async function actor() {
     throw new AppError("Complete your account setup first.");
   return user;
 }
-async function assertHrReviewerConfigured(db: Db) {
-  const recipients = await all<Array<RowDataPacket & { email: string }>>(
-    "SELECT DISTINCT u.email FROM users u LEFT JOIN hrdo_users h ON h.email=u.email WHERE u.is_super_admin=1 OR (h.is_external=0 AND h.role='hrdo_admin') OR u.email=?",
+async function hrReviewerIds(db: Db) {
+  const recipients = await all<Array<RowDataPacket & { id: string }>>(
+    "SELECT DISTINCT u.id FROM users u LEFT JOIN hrdo_users h ON h.email=u.email WHERE u.is_super_admin=1 OR (h.is_external=0 AND h.role='hrdo_admin') OR u.email=?",
     [HRDO_BOOTSTRAP_ADMIN_EMAIL],
     db,
   );
   if (!recipients.length)
     throw new AppError("No HR reviewer is configured. Contact the administrator.");
+  return recipients.map((r) => r.id);
+}
+async function notifyLeaveSignatory(
+  userIds: readonly string[],
+  heading: string,
+  body: string,
+  db: Db,
+) {
+  for (const userId of new Set(userIds)) {
+    await run(
+      `INSERT INTO attendance_notifications (id, user_id, event_type, heading, body)
+       VALUES (?, ?, 'ADDED', ?, ?)`,
+      [randomUUID(), userId, heading.slice(0, 160), body.slice(0, 500)],
+      db,
+    );
+  }
 }
 async function leaveReviewer(user: AttendanceViewer, db?: Db) {
   const reporting = await all<
@@ -162,6 +184,40 @@ async function leaveReviewer(user: AttendanceViewer, db?: Db) {
   );
   return { president, head: heads.length === 1 ? heads[0] : undefined };
 }
+export async function loadProfileLeaveBalances(profileId: string, db?: Db) {
+  const rows = await all<
+    Array<
+      RowDataPacket & {
+        remaining_sl: number | string;
+        remaining_vl: number | string;
+        used_sl: number | string;
+        used_vl: number | string;
+      }
+    >
+  >(
+    `SELECT p.remaining_sl, p.remaining_vl,
+            COALESCE(SUM(CASE WHEN i.code IN ('S','HS') THEN i.credited_days ELSE 0 END), 0) AS used_sl,
+            COALESCE(SUM(CASE WHEN i.code IN ('V','HV') THEN i.credited_days ELSE 0 END), 0) AS used_vl
+       FROM hr_sheet_profiles p
+       LEFT JOIN attendance_leave_incidents i
+         ON i.profile_id = p.id
+        AND i.is_active = 1
+        AND i.incident_date BETWEEN p.cycle_start AND p.cycle_end
+      WHERE p.id = ?
+      GROUP BY p.id`,
+    [profileId],
+    db,
+  );
+  const row = rows[0];
+  if (!row) return null;
+  return {
+    usedSl: Number(row.used_sl ?? 0),
+    usedVl: Number(row.used_vl ?? 0),
+    remainingSl: Number(row.remaining_sl ?? 0),
+    remainingVl: Number(row.remaining_vl ?? 0),
+  };
+}
+
 export async function listLeaves() {
   const user = await actor();
   const admin = attendanceAdminAllowed(user);
@@ -176,13 +232,29 @@ export async function listLeaves() {
       department_group: string;
       cycle_start: string;
       cycle_end: string;
+      leaves_this_month: number | string;
+      leaves_this_year: number | string;
+      remaining_el: number | string;
+      remaining_sl: number | string;
+      remaining_vl: number | string;
+      remaining_bl: number | string;
+      used_sl?: number | string;
+      used_vl?: number | string;
       working_dates: unknown;
     }
   >;
   let workdayCalendarAvailable = true;
   try {
     linkedProfiles = await all(
-      `SELECT p.full_name,p.department_group,p.cycle_start,p.cycle_end,c.working_dates
+      `SELECT p.full_name,p.department_group,p.cycle_start,p.cycle_end,
+              p.leaves_this_month,p.leaves_this_year,p.remaining_el,p.remaining_sl,p.remaining_vl,p.remaining_bl,
+              (SELECT COALESCE(SUM(i.credited_days),0) FROM attendance_leave_incidents i
+                WHERE i.profile_id=p.id AND i.is_active=1 AND i.code IN ('S','HS')
+                  AND i.incident_date BETWEEN p.cycle_start AND p.cycle_end) AS used_sl,
+              (SELECT COALESCE(SUM(i.credited_days),0) FROM attendance_leave_incidents i
+                WHERE i.profile_id=p.id AND i.is_active=1 AND i.code IN ('V','HV')
+                  AND i.incident_date BETWEEN p.cycle_start AND p.cycle_end) AS used_vl,
+              c.working_dates
        FROM hr_sheet_profiles p
        LEFT JOIN attendance_workday_calendars c ON c.department_group=p.department_group
        WHERE p.claimed_by_user_id=? AND p.is_active=1`,
@@ -192,8 +264,16 @@ export async function listLeaves() {
     if (!isMissingTableError(error)) throw error;
     workdayCalendarAvailable = false;
     linkedProfiles = await all(
-      `SELECT full_name,department_group,cycle_start,cycle_end,NULL AS working_dates
-       FROM hr_sheet_profiles WHERE claimed_by_user_id=? AND is_active=1`,
+      `SELECT p.full_name,p.department_group,p.cycle_start,p.cycle_end,
+              p.leaves_this_month,p.leaves_this_year,p.remaining_el,p.remaining_sl,p.remaining_vl,p.remaining_bl,
+              (SELECT COALESCE(SUM(i.credited_days),0) FROM attendance_leave_incidents i
+                WHERE i.profile_id=p.id AND i.is_active=1 AND i.code IN ('S','HS')
+                  AND i.incident_date BETWEEN p.cycle_start AND p.cycle_end) AS used_sl,
+              (SELECT COALESCE(SUM(i.credited_days),0) FROM attendance_leave_incidents i
+                WHERE i.profile_id=p.id AND i.is_active=1 AND i.code IN ('V','HV')
+                  AND i.incident_date BETWEEN p.cycle_start AND p.cycle_end) AS used_vl,
+              NULL AS working_dates
+       FROM hr_sheet_profiles p WHERE p.claimed_by_user_id=? AND p.is_active=1`,
       [user.id],
     );
   }
@@ -203,8 +283,19 @@ export async function listLeaves() {
     profile: linkedProfiles[0]
       ? {
           name: String(linkedProfiles[0].full_name),
+          departmentGroup: String(linkedProfiles[0].department_group),
           cycleStart: String(linkedProfiles[0].cycle_start),
           cycleEnd: String(linkedProfiles[0].cycle_end),
+          balances: {
+            leavesThisMonth: Number(linkedProfiles[0].leaves_this_month ?? 0),
+            leavesThisYear: Number(linkedProfiles[0].leaves_this_year ?? 0),
+            usedSl: Number(linkedProfiles[0].used_sl ?? 0),
+            usedVl: Number(linkedProfiles[0].used_vl ?? 0),
+            remainingEl: Number(linkedProfiles[0].remaining_el ?? 0),
+            remainingSl: Number(linkedProfiles[0].remaining_sl ?? 0),
+            remainingVl: Number(linkedProfiles[0].remaining_vl ?? 0),
+            remainingBl: Number(linkedProfiles[0].remaining_bl ?? 0),
+          },
           workingDates:
             linkedProfiles[0].working_dates === null
               ? null
@@ -224,7 +315,20 @@ export async function getLeave(input: unknown) {
     [id, user.id, user.id],
   );
   if (!rows[0]) throw new AppError("Application not found or access denied.");
-  return decode(rows[0]);
+  const decoded = decode(rows[0]);
+  const liveBalances = await loadProfileLeaveBalances(rows[0].profile_id);
+  const resolvedBalances =
+    decoded.balances ??
+    (decoded.status === "approved" &&
+    decoded.credited !== 0 &&
+    decoded.sync_status === "excel_synced"
+      ? liveBalances
+      : null);
+  return {
+    ...decoded,
+    balances: resolvedBalances,
+    profile_balances: liveBalances,
+  };
 }
 export async function createLeave(input: unknown) {
   const user = await actor();
@@ -303,12 +407,22 @@ export async function createLeave(input: unknown) {
         [profile["id"], date, data.id],
         db,
       );
+    // Notify the assigned next signatory (Dept Head / Supervisor, or President/CEO for Dept Heads).
+    await notifyLeaveSignatory(
+      [head.id],
+      president
+        ? "Leave request awaiting President/CEO approval"
+        : "Leave request awaiting recommending approval",
+      `${String(profile["full_name"])} (${user.department}) filed ${LEAVE_TYPES[data.code]} for ${dates.join(", ")}. Open Leave Requests to review.`,
+      db,
+    );
   });
   return { id: data.id };
 }
 export async function decideLeave(input: unknown) {
   const user = await actor();
   const data = parseInput(decideLeaveSchema, input);
+  let excelQueued = false;
   await withTransaction(async (db) => {
     const rows = await all<LeaveRow[]>(
       "SELECT * FROM leave_requests WHERE id=? FOR UPDATE",
@@ -370,9 +484,31 @@ export async function decideLeave(input: unknown) {
         [data.signature.image, rejected ? "rejected" : "pending_hr", data.note, data.id],
         db,
       );
-      if (!rejected) await assertHrReviewerConfigured(db);
+      if (!rejected) {
+        const hrIds = await hrReviewerIds(db);
+        await notifyLeaveSignatory(
+          hrIds,
+          "Leave request awaiting HRDO final processing",
+          `${row.employee_name} (${row.department}) — ${LEAVE_TYPES[row.code]} was endorsed by ${user.name}. Open Leave Requests for final HR processing.`,
+          db,
+        );
+        await notifyLeaveSignatory(
+          [row.employee_id],
+          "Leave request endorsed to HRDO",
+          `Your ${LEAVE_TYPES[row.code]} request was approved by ${user.name} and forwarded to HRDO for final processing.`,
+          db,
+        );
+      } else {
+        await notifyLeaveSignatory(
+          [row.employee_id],
+          "Leave request rejected",
+          `Your ${LEAVE_TYPES[row.code]} request was rejected by ${user.name}: ${data.note}`,
+          db,
+        );
+      }
     } else {
       const credited = rejected ? null : Boolean(data.credited);
+      if (credited) excelQueued = await routeIsolatedLeaveApproval(data.id, db);
       await run(
         "UPDATE leave_requests SET hr_id=?,hr_name=?,hr_signature=?,decided_at=NOW(),status=?,note=?,credited=?,sync_status=? WHERE id=?",
         [
@@ -382,14 +518,33 @@ export async function decideLeave(input: unknown) {
           rejected ? "rejected" : "approved",
           data.note,
           credited === null ? null : Number(credited),
-          rejected || credited === false ? "not_required" : "pending",
+          rejected || credited === false
+            ? "not_required"
+            : excelQueued
+              ? "excel_pending"
+              : "pending",
           data.id,
         ],
+        db,
+      );
+      await notifyLeaveSignatory(
+        [row.employee_id],
+        rejected ? "Leave request rejected by HRDO" : "Leave request approved by HRDO",
+        rejected
+          ? `Your ${LEAVE_TYPES[row.code]} request was rejected by HRDO (${user.name}): ${data.note}`
+          : `Your ${LEAVE_TYPES[row.code]} request was approved by HRDO (${credited ? "Credited — queued for Excel sync" : "Not credited"}).`,
         db,
       );
     }
     if (rejected) await run("DELETE FROM leave_request_days WHERE request_id=?", [data.id], db);
   });
+  if (excelQueued) {
+    try {
+      await processIsolatedLeaveWriteBack(data.id);
+    } catch (error) {
+      console.error("[attendance-leave] Isolated Excel job remains queued for retry.", error);
+    }
+  }
   return { ok: true };
 }
 export async function leaveReportingLines() {
@@ -459,6 +614,16 @@ export async function saveLeaveReportingLine(input: unknown) {
   return { ok: true };
 }
 export async function leaveTrackerJobs(request: Request) {
+  if (process.env["ATTENDANCE_EXCEL_AUTHORITATIVE"] === "true") {
+    return Response.json(
+      {
+        ok: false,
+        error:
+          "Google Sheets leave sync is disabled; registered Excel workbooks are authoritative.",
+      },
+      { status: 410 },
+    );
+  }
   try {
     authenticateSheetsWebhook(request.headers.get("x-hrdo-webhook-secret"));
     if (request.method === "POST") {
@@ -490,6 +655,8 @@ export async function leaveTrackerJobs(request: Request) {
         );
         const row = rows[0];
         if (!row) throw new AppError("Approved application not found.");
+        if (row.sync_status.startsWith("excel_"))
+          throw new AppError("This isolated application is not a Google Sheets job.");
         if (!row.credited)
           throw new AppError(
             "Not-credited leave is final in the application and does not use a tracker write.",

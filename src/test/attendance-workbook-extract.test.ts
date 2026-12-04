@@ -62,7 +62,7 @@ async function workbook(
     `<worksheet xmlns="${ns}"><sheetData>
     <row r="1"><c r="A1"><v>6</v></c></row><row r="2"><c r="A2"><v>2026</v></c></row>
     <row r="3"><c r="A3"><v>4</v></c>${flags}</row>
-    <row r="8"><c r="A8" t="s"><v>0</v></c>${options.code ? `<c r="B8" t="inlineStr"><is><t>${options.code}</t></is></c>` : ""}${options.impossibleCode ? `<c r="BI8" t="inlineStr"><is><t>${options.impossibleCode}</t></is></c>` : ""}${breakup}</row>
+    <row r="8"><c r="A8" t="s"><v>0</v></c>${options.code ? `<c r="B8" t="inlineStr"><is><t>${options.code}</t></is></c>` : ""}${options.impossibleCode ? `<c r="AF8" t="inlineStr"><is><t>${options.impossibleCode}</t></is></c>` : ""}${breakup}</row>
   </sheetData></worksheet>`,
   );
   return zip.generateAsync({ type: "nodebuffer" });
@@ -92,7 +92,7 @@ describe("Excel record extraction from immutable XLSM bytes", () => {
     expect(added.snapshot.employees[0]).toMatchObject({
       sheetRowNumber: 8,
       balances: { leavesThisYear: 2, remainingEl: 4.5, remainingBl: null },
-      incidents: [{ date: "2026-01-01", code: "S", creditedDays: 1 }],
+      incidents: [{ date: "2026-06-01", code: "S", creditedDays: 1 }],
     });
     const plan = prepareWorkbookSyncPlan({
       operationId: randomUUID(),
@@ -119,7 +119,7 @@ describe("Excel record extraction from immutable XLSM bytes", () => {
         "HR_BIRTHDAY_BALANCE_VALIDATION_REQUIRED",
       ]),
     );
-    expect(plan.changes.map((change) => change.key)).toContain("incident:8:2026-01-01:code");
+    expect(plan.changes.map((change) => change.key)).toContain("incident:8:2026-06-01:code");
     const correction = prepareWorkbookSyncPlan({
       operationId: randomUUID(),
       actorId: null,
@@ -167,7 +167,7 @@ describe("Excel record extraction from immutable XLSM bytes", () => {
       expect.arrayContaining([
         expect.objectContaining({ cell: "B8", reason: "Attendance or leave code is unsupported." }),
         expect.objectContaining({
-          cell: "BI8",
+          cell: "AF8",
           reason: "Code appears in a nonexistent calendar day.",
         }),
         expect.objectContaining({

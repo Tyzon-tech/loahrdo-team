@@ -144,7 +144,15 @@ export async function sendPendingWorkbook({ endpoint, token, pending, stateRoot,
   await atomicJson(path.join(stateRoot, "connector-state.json"), state);
   await rm(path.join(stateRoot, "pending-upload.json"), { force: true });
   await rm(file, { force: true });
-  console.log(`Synchronized workbook version ${saved.version}.`);
+  const recordStatus =
+    saved.recordSync?.status === "APPLIED"
+      ? "Records Applied"
+      : saved.recordSync?.status === "FAILED"
+        ? "Records Sync Failed"
+        : "Records Pending Validation";
+  const recordMessage =
+    typeof saved.recordSync?.message === "string" ? ` ${saved.recordSync.message}` : "";
+  console.log(`Workbook Synced: version ${saved.version}. ${recordStatus}.${recordMessage}`);
   return state;
 }
 

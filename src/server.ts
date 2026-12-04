@@ -3,10 +3,14 @@ import "./lib/error-capture";
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 import { isClientDisconnectError } from "./lib/request-errors";
+import { ensureIsolatedLeaveWriteBackWorker } from "./server/attendance-leave-writeback";
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
 };
+
+// Startup polling is gated to the isolated acceptance DB/root; production stays inert.
+ensureIsolatedLeaveWriteBackWorker();
 
 let serverEntryPromise: Promise<ServerEntry> | undefined;
 
@@ -33,7 +37,6 @@ async function normalizeCatastrophicSsrResponse(
 
   const body = await response.clone().text();
   if (!isH3SwallowedErrorBody(body)) return response;
-
   const error = consumeLastCapturedError();
   if (request.signal.aborted || isClientDisconnectError(error)) return response;
 

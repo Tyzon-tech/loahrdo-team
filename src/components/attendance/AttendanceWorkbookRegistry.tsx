@@ -549,8 +549,13 @@ export function AttendanceWorkbookRegistry({ settings = false }: { settings?: bo
                                 {workbook.syncLog.map((entry) => (
                                   <li key={entry.operationId} className="break-words">
                                     {new Date(entry.createdAt).toLocaleString()} &middot;{" "}
-                                    {entry.filename} &middot;{" "}
-                                    {entry.message ?? "Workbook upload recorded."}
+                                    {entry.filename} &middot; Workbook Synced &middot;{" "}
+                                    {entry.recordStatus === "APPLIED"
+                                      ? "Records Applied"
+                                      : entry.recordStatus === "FAILED"
+                                        ? "Records Sync Failed"
+                                        : "Records Pending Validation"}{" "}
+                                    &middot; {entry.message ?? "Workbook upload recorded."}
                                   </li>
                                 ))}
                               </ul>

@@ -23,6 +23,7 @@ import { all, getPool, run, withTransaction } from "./db";
 import { privateWorkbookRoot } from "../../scripts/attendance-workbooks.mjs";
 import { recordWorkbookSyncAuditEvent } from "./attendance-workbook-sync-audit";
 import { auditUploadedWorkbookRecords } from "./attendance-workbook-record-sync";
+import { isExcelAuthoritative } from "./attendance-employee-mapping";
 import {
   excelActorAllowed,
   excelActorColumns,
@@ -93,6 +94,7 @@ type RegistryWorkbook = {
     operationId: string;
     filename: string;
     createdAt: string;
+    recordStatus: "PENDING_VALIDATION" | "APPLIED" | "FAILED";
     message: string | null;
   }>;
 };
@@ -171,6 +173,33 @@ export async function listAttendanceTrackers() {
         ? ("available" as const)
         : ("unavailable" as const),
   }));
+}
+
+/**
+ * Removes an uploaded workbook file ONLY when its version ID is confirmed absent from
+ * attendance_workbook_versions. Never deletes committed registered files or when DB check fails.
+ */
+export async function safeRemoveUnregisteredWorkbookFile(
+  filePath: string,
+  versionId: string | null,
+  contextLabel = "attendance-workbook-registry",
+) {
+  if (!versionId) return false;
+  try {
+    const committed = await all<Array<RowDataPacket & { id: string }>>(
+      "SELECT id FROM attendance_workbook_versions WHERE id=? LIMIT 1",
+      [versionId],
+    );
+    if (committed.length > 0) return false;
+    await rm(filePath, { force: true });
+    return true;
+  } catch (cleanupError) {
+    console.error(
+      `[${contextLabel}] Could not confirm version commit state; preserved the uploaded file for recovery.`,
+      cleanupError,
+    );
+    return false;
+  }
 }
 
 function versionPath(root: string, cycleId: string, workbookId: string, versionId: string) {
@@ -318,12 +347,14 @@ export async function listAttendanceWorkbookRegistry() {
           operation_id: string;
           filename: string;
           created_at: string;
+          record_event_type: string | null;
           message: string | null;
         }
       >
     >(
-      `SELECT workbook_id,operation_id,filename,created_at,message FROM (
+      `SELECT workbook_id,operation_id,filename,created_at,record_event_type,message FROM (
          SELECT v.workbook_id,o.operation_id,v.original_filename AS filename,o.created_at,
+           records.event_type AS record_event_type,
            COALESCE(records.message,a.message) AS message,
           ROW_NUMBER() OVER (PARTITION BY v.workbook_id ORDER BY o.created_at DESC,o.operation_id) AS log_order
         FROM attendance_workbook_connector_operations o
@@ -340,6 +371,12 @@ export async function listAttendanceWorkbookRegistry() {
       operationId: entry.operation_id,
       filename: entry.filename,
       createdAt: entry.created_at,
+      recordStatus:
+        entry.record_event_type === "APPLIED"
+          ? "APPLIED"
+          : entry.record_event_type === "FAILED" || entry.record_event_type === "CONFLICT"
+            ? "FAILED"
+            : "PENDING_VALIDATION",
       message: entry.message,
     });
   }
@@ -513,18 +550,11 @@ export async function registerAttendanceWorkbook(input: unknown) {
       return result;
     } catch (error) {
       if (createdFile) {
-        try {
-          const committed = await all<Array<RowDataPacket & { id: string }>>(
-            "SELECT id FROM attendance_workbook_versions WHERE id=? LIMIT 1",
-            [createdVersionId],
-          );
-          if (!committed.length) await rm(createdFile, { force: true });
-        } catch (cleanupError) {
-          console.error(
-            "[attendance-workbook-registry] Could not confirm version commit state; preserved the uploaded file for recovery.",
-            cleanupError,
-          );
-        }
+        await safeRemoveUnregisteredWorkbookFile(
+          createdFile,
+          createdVersionId,
+          "attendance-workbook-registry",
+        );
       }
       throw error;
     }
@@ -972,6 +1002,7 @@ export async function syncAttendanceWorkbookConnector(
         };
       });
       createdFile = null;
+      const authoritative = isExcelAuthoritative();
       await recordWorkbookSyncAuditEvent({
         operationId: data.operationId,
         eventKey: `version:${saved.versionId}`,
@@ -979,18 +1010,19 @@ export async function syncAttendanceWorkbookConnector(
         actorId: connector.actor_id,
         sourceVersion: saved.sha256,
         payloadHash: requestHash,
-        eventType: "BLOCKED",
+        eventType: authoritative ? "APPLIED" : "BLOCKED",
         rowsSeen: 0,
         changesDetected: 0,
         details: {
           workbookId: connector.workbook_id,
           versionId: saved.versionId,
-          blocker: "HR_CALENDAR_VALIDATION_REQUIRED",
+          ...(authoritative ? {} : { blocker: "HR_CALENDAR_VALIDATION_REQUIRED" }),
         },
-        message:
-          "Workbook file version saved; attendance and leave writes await HR calendar validation.",
+        message: authoritative
+          ? "Workbook file version saved; running automatic Excel record synchronization."
+          : "Workbook file version saved; attendance and leave writes await HR calendar validation.",
       });
-      await auditUploadedWorkbookRecords({
+      const recordSync = await auditUploadedWorkbookRecords({
         root,
         workbookId: connector.workbook_id,
         versionId: saved.versionId,
@@ -999,21 +1031,14 @@ export async function syncAttendanceWorkbookConnector(
         group: connector.department_group,
         bytes: uploaded.bytes,
       });
-      return saved;
+      return { ...saved, status: "WORKBOOK_SYNCED" as const, recordSync };
     } catch (error) {
       if (createdFile && createdVersionId) {
-        try {
-          const committed = await all<Array<RowDataPacket & { id: string }>>(
-            "SELECT id FROM attendance_workbook_versions WHERE id=? LIMIT 1",
-            [createdVersionId],
-          );
-          if (!committed.length) await rm(createdFile, { force: true });
-        } catch (cleanupError) {
-          console.error(
-            "[attendance-workbook-connector] Could not confirm version commit state; preserved the uploaded file for recovery.",
-            cleanupError,
-          );
-        }
+        await safeRemoveUnregisteredWorkbookFile(
+          createdFile,
+          createdVersionId,
+          "attendance-workbook-connector",
+        );
       }
       throw error;
     }

@@ -152,6 +152,15 @@ try {
             formulasSha256After = $formulaHashAfter
             formulaResults = $calculated
             dateMappingFixture = [ordered]@{ B8 = '2026-01-01'; AG8 = '2026-02-01'; AH8 = '2026-02-02'; BI8 = 'invalid day slot: 2026-02-29' }
+            syntheticDateCells = [ordered]@{
+                '2026-01-01' = 'B8'
+                '2026-01-31' = 'AF8'
+                '2026-02-01' = 'AG8'
+                '2026-02-02' = 'AH8'
+                '2026-02-03' = 'AI8'
+                '2026-02-28' = 'BH8'
+                '2026-03-01' = 'BL8'
+            }
         }
         $proofPath = Join-Path $output ($fixture.Name + '.proof.json')
         $proof | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $proofPath -Encoding UTF8

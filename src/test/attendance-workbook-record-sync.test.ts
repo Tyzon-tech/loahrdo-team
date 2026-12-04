@@ -1,5 +1,8 @@
-import { randomUUID } from "node:crypto";
-import { beforeEach, expect, it, vi } from "vitest";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { all } from "@/server/db";
 import { extractAttendanceWorkbook } from "@/server/attendance-workbook-extract";
 import { auditUploadedWorkbookRecords } from "@/server/attendance-workbook-record-sync";
@@ -15,7 +18,8 @@ const workbookId = randomUUID();
 const versionId = randomUUID();
 const actorId = randomUUID();
 const operationId = randomUUID();
-const version = "a".repeat(64);
+const fixtureBytes = Buffer.from("disposable-fixture");
+const version = createHash("sha256").update(fixtureBytes).digest("hex");
 const current = {
   id: versionId,
   sha256: version,
@@ -48,22 +52,45 @@ const snapshot = {
   employees: [employee],
 };
 const request = {
-  root: "isolated-fixture",
+  root: "",
   workbookId,
   versionId,
   actorId,
   operationId,
   group: "NON_TEACHING" as const,
-  bytes: Buffer.from("disposable-fixture"),
+  bytes: fixtureBytes,
 };
 let recorded = false;
+
+beforeAll(async () => {
+  request.root = await mkdtemp(path.join(tmpdir(), "loa-record-audit-"));
+  const directory = path.join(request.root, "registered", current.cycle_id, workbookId);
+  await mkdir(directory, { recursive: true });
+  await writeFile(path.join(directory, `${versionId}.xlsm`), fixtureBytes);
+});
+
+afterAll(async () => {
+  if (request.root) await rm(request.root, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   vi.resetAllMocks();
   recorded = false;
   vi.mocked(all).mockImplementation(async (sql) => {
-    if (sql.includes("SELECT event_hash"))
-      return (recorded ? [{ event_hash: "already-recorded" }] : []) as never;
+    if (sql.includes("WHERE operation_id=? AND event_key=?"))
+      return (
+        recorded
+          ? [
+              {
+                event_type: "BLOCKED",
+                message:
+                  "Workbook Synced; Records Pending Validation. Employee records were not changed.",
+              },
+            ]
+          : []
+      ) as never;
+    if (sql.includes("event_type='APPLIED'")) return [] as never;
+    if (sql.includes("ORDER BY version_number DESC LIMIT 1")) return [{ id: versionId }] as never;
     if (sql.includes("WHERE v.id=? AND v.workbook_id=?")) return [current] as never;
     if (sql.includes("version_number <")) return [] as never;
     return [
@@ -77,6 +104,13 @@ beforeEach(() => {
   });
   vi.mocked(extractAttendanceWorkbook).mockResolvedValue({
     snapshot,
+    namedRows: [],
+    sectionLabels: [],
+    startMonth: 1,
+    startYear: 2026,
+    selectedMonth: 1,
+    selectedMonthIso: "2026-01",
+    workdays: {},
     issues: [],
     rowsSeen: 1,
     cycleStart: "2026-01-01",
@@ -109,12 +143,19 @@ it("plans a validated employee and records an idempotent, held record audit with
       ]),
     },
   });
-  expect(all).toHaveBeenCalledTimes(5); // Read-only audit lookup plus version, baseline and identity SELECTs.
+  expect(all).toHaveBeenCalledTimes(7); // Initial and replay lookups, four registry reads, applied-version lookup.
 });
 
 it("keeps a partially invalid workbook blocked without treating omitted rows as removals", async () => {
   vi.mocked(extractAttendanceWorkbook).mockResolvedValue({
     snapshot: { ...snapshot, employees: [] },
+    namedRows: [],
+    sectionLabels: [],
+    startMonth: 1,
+    startYear: 2026,
+    selectedMonth: 1,
+    selectedMonthIso: "2026-01",
+    workdays: {},
     issues: [{ row: 8, cell: "BI8", reason: "Code appears in a nonexistent calendar day." }],
     rowsSeen: 1,
     cycleStart: "2026-01-01",
