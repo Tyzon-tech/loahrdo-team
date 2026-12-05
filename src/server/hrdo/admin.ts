@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { RowDataPacket } from "mysql2/promise";
 import { createHrdoProcessorAccountSchema, resetUserPasswordSchema } from "@/lib/validation";
 import { AppError, isDuplicateKey, parseInput } from "@/lib/errors";
+import { canAccessAdminPortal } from "@/lib/access";
 import { viewer } from "@/server/auth";
 import { hrdoViewer } from "@/server/hrdo/auth";
 import { all, run, withTransaction } from "@/server/db";
@@ -22,7 +23,7 @@ interface HrdoProcessorRow extends RowDataPacket {
 
 async function requireAccountManager() {
   const mainViewer = await viewer();
-  if (mainViewer?.isSuperAdmin) {
+  if (mainViewer && canAccessAdminPortal(mainViewer.role, mainViewer.isSuperAdmin)) {
     assertAccountReady(mainViewer);
     return { canCreateHrdoAdmin: true };
   }
@@ -34,10 +35,10 @@ async function requireAccountManager() {
   throw new AppError("Only administrators can manage HRDO processor accounts.");
 }
 
-async function requireSuperAdmin() {
+async function requireCentralAdmin() {
   const mainViewer = await viewer();
-  if (!mainViewer?.isSuperAdmin) {
-    throw new AppError("Only Super Admins can reset COE processor passwords.");
+  if (!mainViewer || !canAccessAdminPortal(mainViewer.role, mainViewer.isSuperAdmin)) {
+    throw new AppError("Only administrators can reset COE processor passwords.");
   }
   assertAccountReady(mainViewer);
 }
@@ -108,7 +109,7 @@ export async function createHrdoProcessorAccount(input: unknown) {
 }
 
 export async function resetHrdoProcessorPassword(input: unknown) {
-  await requireSuperAdmin();
+  await requireCentralAdmin();
   const { userId } = parseInput(resetUserPasswordSchema, input);
   const temporaryPassword = createTemporaryPassword();
   const passwordHash = await hashPassword(temporaryPassword);

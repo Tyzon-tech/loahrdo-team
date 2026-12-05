@@ -53,3 +53,21 @@ export function canActOnStage(role: Role, stageRole: Role) {
 export function canViewSiteAnalytics(role: Role, isSuperAdmin = false) {
   return isSuperAdmin || role === "admin";
 }
+
+const VEHICLE_PORTAL_PREFIXES = [
+  "/dashboard",
+  "/requests",
+  "/vehicles",
+  "/notifications",
+  "/print",
+  "/revise",
+];
+
+/** True when a post-login target belongs to the Vehicle Reservation & Trip Ticket module. */
+export function isVehiclePortalPath(pathname: string | null | undefined) {
+  if (!pathname) return false;
+  const clean = pathname.split("?")[0] ?? "";
+  return VEHICLE_PORTAL_PREFIXES.some(
+    (prefix) => clean === prefix || clean.startsWith(`${prefix}/`),
+  );
+}

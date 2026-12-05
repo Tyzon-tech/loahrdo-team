@@ -4,25 +4,28 @@
   "sideEffects": false,
   "type": "module",
   "engines": {
-    "node": ">=22.12.0"
+    "node": "\u003e=22.12.0"
   },
   "packageManager": "npm@10.9.4",
   "scripts": {
     "dev": "vite dev",
-    "build": "npm run typecheck && vite build",
-    "build:dev": "npm run typecheck && vite build --mode development",
+    "build": "npm run typecheck \u0026\u0026 vite build",
+    "build:dev": "npm run typecheck \u0026\u0026 vite build --mode development",
     "preview": "vite preview",
     "lint": "eslint src scripts *.ts *.js --max-warnings 0",
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\" \"scripts/**/*.mjs\" \"*.{ts,js,json}\" \".github/workflows/*.yml\"",
     "format:check": "prettier --check \"src/**/*.{ts,tsx,css}\" \"scripts/**/*.mjs\" \"*.{ts,js,json}\" \".github/workflows/*.yml\"",
     "typecheck": "tsc --noEmit",
-    "check": "npm run lint && npm run format:check && npm test && npm run build",
+    "check": "npm run lint \u0026\u0026 npm run format:check \u0026\u0026 npm test \u0026\u0026 npm run build",
     "test": "vitest run",
     "test:watch": "vitest",
     "db:setup": "node scripts/setup-db.mjs",
     "db:seed": "node scripts/seed-accounts.mjs",
     "db:migrate:attendance": "node scripts/migrate-attendance.mjs",
-    "test:attendance-db": "node scripts/test-attendance-db.mjs"
+    "test:attendance-db": "node scripts/test-attendance-db.mjs",
+    "predev": "node scripts/package-attendance-excel-connector.mjs",
+    "prebuild": "node scripts/package-attendance-excel-connector.mjs",
+    "prebuild:dev": "node scripts/package-attendance-excel-connector.mjs"
   },
   "overrides": {
     "rolldown": "1.2.1",

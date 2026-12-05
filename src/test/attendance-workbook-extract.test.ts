@@ -9,7 +9,12 @@ const ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
 async function workbook(
-  options: { code?: string; impossibleCode?: string; missingBalance?: boolean } = {},
+  options: {
+    code?: string;
+    impossibleCode?: string;
+    missingBalance?: boolean;
+    usedBl?: number;
+  } = {},
 ) {
   const zip = new JSZip();
   zip.file("[Content_Types].xml", "<Types/>");
@@ -54,7 +59,7 @@ async function workbook(
     .filter((col) => !(options.missingBalance && col === "NX"))
     .map(
       (col) =>
-        `<c r="${col}8"><f>SAVED_EXCEL_FORMULA()</f><v>${col === "NW" ? "4.5" : "2"}</v></c>`,
+        `<c r="${col}8"><f>SAVED_EXCEL_FORMULA()</f><v>${col === "NW" ? "4.5" : col === "NP" ? String(options.usedBl ?? 0) : "2"}</v></c>`,
     )
     .join("");
   zip.file(
@@ -91,9 +96,12 @@ describe("Excel record extraction from immutable XLSM bytes", () => {
     expect(added.issues).toEqual([]);
     expect(added.snapshot.employees[0]).toMatchObject({
       sheetRowNumber: 8,
-      balances: { leavesThisYear: 2, remainingEl: 4.5, remainingBl: null },
+      balances: { leavesThisYear: 2, remainingEl: 4.5, remainingBl: 1 },
       incidents: [{ date: "2026-06-01", code: "S", creditedDays: 1 }],
     });
+    const usedBlBytes = await workbook({ code: "B", usedBl: 1 });
+    const usedBlExtracted = await extractAttendanceWorkbook(usedBlBytes, input(usedBlBytes));
+    expect(usedBlExtracted.snapshot.employees[0]?.balances.remainingBl).toBe(0);
     const plan = prepareWorkbookSyncPlan({
       operationId: randomUUID(),
       actorId: null,
@@ -116,7 +124,6 @@ describe("Excel record extraction from immutable XLSM bytes", () => {
       expect.arrayContaining([
         "HR_CALENDAR_VALIDATION_REQUIRED",
         "ATTENDANCE_SOURCE_ARBITRATION_REQUIRED",
-        "HR_BIRTHDAY_BALANCE_VALIDATION_REQUIRED",
       ]),
     );
     expect(plan.changes.map((change) => change.key)).toContain("incident:8:2026-06-01:code");

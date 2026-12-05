@@ -12,7 +12,7 @@ vi.mock("@tanstack/react-router", () => ({
     </a>
   ),
 }));
-vi.mock("@/server-functions", () => ({ attendanceLogoutFn: vi.fn() }));
+vi.mock("@/server-functions", () => ({ attendanceLogoutFn: vi.fn(), logoutFn: vi.fn() }));
 const employee: AttendanceViewer = {
   id: "employee",
   name: "Employee",
@@ -49,5 +49,13 @@ describe("Attendance-only portal navigation", () => {
     expect(result).toContain('href="/admin/late-absences"');
     expect(result).not.toContain('href="/admin"');
     expect(result).not.toContain('href="/hrdo/dashboard"');
+  });
+  it("gives central Admin and Super Admin a link back to the Admin Portal", () => {
+    expect(html({ ...employee, role: "HRDO_ADMIN", accountRole: "admin" })).toContain(
+      'href="/admin"',
+    );
+    expect(html({ ...employee, role: "SUPER_ADMIN", accountRole: "admin" })).toContain(
+      'href="/admin"',
+    );
   });
 });

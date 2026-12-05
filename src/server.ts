@@ -131,6 +131,14 @@ function withSecurityHeaders(request: Request, response: Response): Response {
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
+      const url = new URL(request.url);
+      if (
+        url.pathname === "/api/attendance/webdav" ||
+        url.pathname.startsWith("/api/attendance/webdav/")
+      ) {
+        const { handleAttendanceWebDavRequest } = await import("./server/attendance-webdav");
+        return await handleAttendanceWebDavRequest(request);
+      }
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
       const normalized = await normalizeCatastrophicSsrResponse(request, response);

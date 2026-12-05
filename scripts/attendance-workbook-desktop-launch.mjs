@@ -307,18 +307,38 @@ async function resumeLocalEdits({ endpoint, token, filePath, statePath, stateRoo
 
 async function openWorkbook(filePath) {
   const script = `
-$path = $env:LOA_LAUNCH_FILE
+$path = [IO.Path]::GetFullPath($env:LOA_LAUNCH_FILE)
+Unblock-File -LiteralPath $path -ErrorAction SilentlyContinue
 try {
   $excel = [Runtime.InteropServices.Marshal]::GetActiveObject('Excel.Application')
   foreach ($book in $excel.Workbooks) {
-    if ([IO.Path]::GetFullPath($book.FullName) -ieq [IO.Path]::GetFullPath($path)) {
+    if ([IO.Path]::GetFullPath($book.FullName) -ieq $path) {
       $book.Activate()
       $excel.Visible = $true
       exit 0
     }
   }
 } catch {}
-Start-Process -FilePath 'excel.exe' -ArgumentList ('"{0}"' -f $path) -ErrorAction Stop
+$excelExe = $null
+foreach ($regPath in @(
+  'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\excel.exe',
+  'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\App Paths\\excel.exe',
+  'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\excel.exe'
+)) {
+  try {
+    $val = (Get-ItemProperty -LiteralPath $regPath -ErrorAction Stop).'(default)'
+    if ($val -and (Test-Path -LiteralPath $val -PathType Leaf)) { $excelExe = $val; break }
+  } catch {}
+}
+if ($excelExe) {
+  Start-Process -FilePath $excelExe -ArgumentList ('"{0}"' -f $path) -ErrorAction Stop
+  exit 0
+}
+try {
+  Start-Process -FilePath 'excel.exe' -ArgumentList ('"{0}"' -f $path) -ErrorAction Stop
+  exit 0
+} catch {}
+Start-Process -FilePath $path -ErrorAction Stop
 `;
   const env = workbookEnvironment(filePath);
   await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {

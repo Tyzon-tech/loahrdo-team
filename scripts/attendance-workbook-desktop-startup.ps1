@@ -19,6 +19,108 @@ $ErrorActionPreference = 'Stop'
 $watcher = Join-Path $PSScriptRoot 'attendance-workbook-desktop-sync.mjs'
 $launcher = Join-Path $PSScriptRoot 'attendance-workbook-desktop-launch.mjs'
 
+function Unregister-LoaExcelTrustedLocation {
+  $officeBase = 'HKCU:\Software\Microsoft\Office'
+  if (-not (Test-Path -LiteralPath $officeBase)) { return }
+  Get-ChildItem -LiteralPath $officeBase -ErrorAction SilentlyContinue | ForEach-Object {
+    if ($_.PSChildName -match '^\d+\.\d+$') {
+      $locKey = "$officeBase\$($_.PSChildName)\Excel\Security\Trusted Locations\LOAExcelConnector"
+      if (Test-Path -LiteralPath $locKey) {
+        Remove-Item -LiteralPath $locKey -Recurse -Force -ErrorAction SilentlyContinue
+      }
+    }
+  }
+}
+
+function Install-LoaPortableNode {
+  $runtimeDir = Join-Path $workstationRoot 'runtime'
+  $nodeTarget = Join-Path $runtimeDir 'node.exe'
+  if (Test-Path -LiteralPath $nodeTarget -PathType Leaf) {
+    try {
+      if ([version]((& $nodeTarget --version).TrimStart('v')) -ge [version]'22.12.0') {
+        return $nodeTarget
+      }
+    } catch {}
+  }
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  $version = 'v22.14.0'
+  $arch = if ([Environment]::Is64BitOperatingSystem) { 'win-x64' } else { 'win-x86' }
+  $zipName = "node-$version-$arch.zip"
+  $baseUrl = "https://nodejs.org/dist/$version"
+  $tempZip = Join-Path $env:TEMP ("loa-node-$([guid]::NewGuid()).zip")
+  try {
+    Write-Host 'Downloading required runtime (one-time setup, please wait)...'
+    $sums = (Invoke-WebRequest -Uri "$baseUrl/SHASUMS256.txt" -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop).Content
+    $expectedHash = $null
+    foreach ($line in ($sums -split "`r?`n")) {
+      if ($line -match "^([a-fA-F0-9]{64})\s+\*?$([regex]::Escape($zipName))$") {
+        $expectedHash = $Matches[1].ToLowerInvariant()
+        break
+      }
+    }
+    if (-not $expectedHash) { throw 'Could not verify the official Node.js checksum.' }
+    Invoke-WebRequest -Uri "$baseUrl/$zipName" -OutFile $tempZip -UseBasicParsing -TimeoutSec 180 -ErrorAction Stop
+    $actualHash = (Get-FileHash -LiteralPath $tempZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualHash -ne $expectedHash) {
+      throw 'Downloaded runtime failed integrity verification.'
+    }
+    [IO.Directory]::CreateDirectory($runtimeDir) | Out-Null
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($tempZip)
+    try {
+      $entry = $archive.Entries | Where-Object { $_.FullName -ieq "node-$version-$arch/node.exe" } | Select-Object -First 1
+      if (-not $entry) { throw 'Runtime binary was not found in the downloaded package.' }
+      $tmpExe = "$nodeTarget.$([guid]::NewGuid()).tmp"
+      try {
+        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $tmpExe, $true)
+        if ([IO.File]::Exists($nodeTarget)) {
+          [IO.File]::Replace($tmpExe, $nodeTarget, [NullString]::Value)
+        } else {
+          [IO.File]::Move($tmpExe, $nodeTarget)
+        }
+      } finally {
+        if ([IO.File]::Exists($tmpExe)) { [IO.File]::Delete($tmpExe) }
+      }
+    } finally {
+      $archive.Dispose()
+    }
+    return $nodeTarget
+  } finally {
+    if ([IO.File]::Exists($tempZip)) { [IO.File]::Delete($tempZip) }
+  }
+}
+
+function Find-LoaNodeExecutable([switch]$AllowAutoInstall) {
+  $candidates = @(
+    (Join-Path $workstationRoot 'runtime\node.exe')
+  )
+  $cmd = Get-Command node.exe -ErrorAction SilentlyContinue
+  if ($cmd) { $candidates += $cmd.Source }
+  $candidates += @(
+    (Join-Path $env:ProgramFiles 'nodejs\node.exe'),
+    (Join-Path $env:LOCALAPPDATA 'Programs\nodejs\node.exe')
+  )
+  $laragonNodeRoot = 'C:\laragon\bin\nodejs'
+  if (Test-Path -LiteralPath $laragonNodeRoot) {
+    Get-ChildItem -LiteralPath $laragonNodeRoot -Directory -ErrorAction SilentlyContinue |
+      Sort-Object Name -Descending |
+      ForEach-Object { $candidates += (Join-Path $_.FullName 'node.exe') }
+  }
+  foreach ($candidate in $candidates) {
+    if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+      try {
+        if ([version]((& $candidate --version).TrimStart('v')) -ge [version]'22.12.0') {
+          return $candidate
+        }
+      } catch {}
+    }
+  }
+  if ($AllowAutoInstall) {
+    return Install-LoaPortableNode
+  }
+  throw 'IT must install Node.js 22.12 or later.'
+}
+
 function Register-LoaExcelProtocol {
   $protocol = 'HKCU:\Software\Classes\loa-excel'
   New-Item -Path $protocol -Force | Out-Null
@@ -277,13 +379,19 @@ function Invoke-WithWorkstationConfig([scriptblock]$Action) {
 }
 
 if ($InstallWorkstation) {
-  $packageOrigin = Get-ConnectorOrigin ((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'connector-origin.txt') -Raw).Trim())
-  $node = (Get-Command node.exe -ErrorAction Stop).Source
-  if ([version]((& $node --version).TrimStart('v')) -lt [version]'22.12.0') { throw 'IT must install Node.js 22.12 or later.' }
+  Write-Output 'Setting up LOA Excel Connector...'
+  $packageOrigin = $null
+  $originFile = Join-Path $PSScriptRoot 'connector-origin.txt'
+  if (Test-Path -LiteralPath $originFile) {
+    $packageOrigin = Get-ConnectorOrigin ((Get-Content -LiteralPath $originFile -Raw).Trim())
+  }
+  $node = Find-LoaNodeExecutable -AllowAutoInstall
+  if ([version]((& $node --version).TrimStart('v')) -lt [version]'22.12.0') { throw 'Could not prepare a compatible runtime.' }
   $installRoot = Join-Path $workstationRoot 'app'
   [IO.Directory]::CreateDirectory((Join-Path $installRoot 'scripts')) | Out-Null
   [IO.Directory]::CreateDirectory((Join-Path $installRoot 'public')) | Out-Null
   foreach ($asset in @('attendance-workbook-desktop-startup.ps1','attendance-workbook-desktop-launch.mjs','attendance-workbook-desktop-sync.mjs','attendance-workbook-locked-replace.ps1','attendance-workbooks.mjs','attendance-excel-verify-identity.mjs','connector-origin.txt')) {
+    if ($asset -eq 'connector-origin.txt' -and -not (Test-Path -LiteralPath $originFile)) { continue }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $asset) -Destination (Join-Path $installRoot 'scripts') -Force
   }
   Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'node_modules') -Destination $installRoot -Recurse -Force
@@ -299,7 +407,8 @@ if ($InstallWorkstation) {
   Register-ScheduledTask -TaskName $workstationTask -Action $action -Trigger $trigger -Principal $principal -Settings $taskSettings -Description 'Check LOA Excel workstation authorization' -Force | Out-Null
   & $installed -RegisterProtocolForWorkstation
   Start-ScheduledTask -TaskName $workstationTask
-  Write-Output 'Installed. Open Attendance Tracker and select Authorize this workstation.'
+  Write-Output ''
+  Write-Output 'Ready! Close this window, return to Attendance Tracker in your browser, and click "Authorize this workstation".'
   return
 }
 
@@ -381,6 +490,7 @@ if ($UninstallWorkstation) {
   $legacy = @(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'LOA\attendance-workbook-sync') -Filter startup.json -Recurse -ErrorAction SilentlyContinue)
   if ($legacy.Count -eq 0) {
     Remove-Item -LiteralPath 'HKCU:\Software\Classes\loa-excel' -Recurse -Force -ErrorAction SilentlyContinue
+    Unregister-LoaExcelTrustedLocation
     $app = Join-Path $workstationRoot 'app'
     if (Test-Path -LiteralPath $app -PathType Container) {
       $installed = Get-Item -LiteralPath $app

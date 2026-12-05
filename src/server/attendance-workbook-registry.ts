@@ -120,6 +120,8 @@ export async function listAttendanceTrackers() {
         cycleType: CatalogRow["cycle_type"];
         cycleLabel: string;
         workbookId: string;
+        versionId: string;
+        versionNumber: number;
         group: NonNullable<CatalogRow["department_group"]>;
         filename: string;
         currentUploadVerified: number;
@@ -130,12 +132,18 @@ export async function listAttendanceTrackers() {
     >
   >(
     `SELECT c.id AS cycleId,c.cycle_type AS cycleType,c.cycle_label AS cycleLabel,
-      r.id AS workbookId,r.department_group AS \`group\`,v.original_filename AS filename,
-      EXISTS (SELECT 1 FROM attendance_workbook_connector_operations o
-        WHERE o.version_id=v.id) AS currentUploadVerified,
-      (SELECT UNIX_TIMESTAMP(MAX(o.created_at)) FROM attendance_workbook_versions h
-        JOIN attendance_workbook_connector_operations o ON o.version_id=h.id
-        WHERE h.workbook_id=r.id) AS lastUploadAt,
+      r.id AS workbookId,v.id AS versionId,v.version_number AS versionNumber,
+      r.department_group AS \`group\`,v.original_filename AS filename,
+      (EXISTS (SELECT 1 FROM attendance_workbook_connector_operations o
+         WHERE o.version_id=v.id)
+       OR EXISTS (SELECT 1 FROM attendance_workbook_sync_audit_events a
+         WHERE a.event_key=CONCAT('version:', v.id) AND a.event_type='APPLIED')) AS currentUploadVerified,
+      COALESCE(
+        (SELECT UNIX_TIMESTAMP(MAX(o.created_at)) FROM attendance_workbook_versions h
+          JOIN attendance_workbook_connector_operations o ON o.version_id=h.id
+          WHERE h.workbook_id=r.id),
+        UNIX_TIMESTAMP(v.created_at)
+      ) AS lastUploadAt,
       EXISTS (SELECT 1 FROM attendance_workbook_connectors k
         WHERE k.workbook_id=r.id AND k.revoked_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM attendance_excel_sessions x WHERE x.connector_id=k.id)
@@ -162,6 +170,8 @@ export async function listAttendanceTrackers() {
     cycleType: row.cycleType,
     cycleLabel: row.cycleLabel,
     workbookId: row.workbookId,
+    latestVersionId: row.versionId,
+    versionNumber: Number(row.versionNumber),
     group: row.group,
     filename: row.filename,
     currentUploadVerified: row.currentUploadVerified === 1,
@@ -596,6 +606,243 @@ export async function loadRegisteredAttendanceWorkbook(input: unknown) {
   return { filename: row.original_filename, base64: bytes.toString("base64"), sha256: row.sha256 };
 }
 
+export async function readLatestRegisteredWorkbookFile(workbookId: string) {
+  const rows = await all<
+    Array<
+      RowDataPacket & {
+        cycle_id: string;
+        workbook_id: string;
+        department_group: "BASIC_ED" | "COLLEGE" | "NON_TEACHING";
+        version_id: string;
+        version_number: number;
+        original_filename: string;
+        sha256: string;
+        created_at: string | Date;
+      }
+    >
+  >(
+    `SELECT c.id AS cycle_id,r.id AS workbook_id,r.department_group,v.id AS version_id,
+      v.version_number,v.original_filename,v.sha256,v.created_at
+    FROM attendance_workbook_versions v
+    JOIN attendance_workbook_registry r ON r.id=v.workbook_id
+    JOIN attendance_workbook_cycles c ON c.id=r.cycle_id
+    WHERE r.id=?
+    ORDER BY v.version_number DESC
+    LIMIT 1`,
+    [workbookId],
+  );
+  const row = rows[0];
+  if (!row) throw new AppError("This attendance tracker has no uploaded workbook yet.");
+  const filePath = versionPath(
+    await privateWorkbookRoot(),
+    row.cycle_id,
+    row.workbook_id,
+    row.version_id,
+  );
+  const bytes = await readFile(filePath);
+  if (createHash("sha256").update(bytes).digest("hex") !== row.sha256) {
+    throw new AppError("The stored workbook version failed its integrity check.");
+  }
+  return {
+    workbookId: row.workbook_id,
+    group: row.department_group,
+    versionId: row.version_id,
+    versionNumber: Number(row.version_number),
+    filename: row.original_filename,
+    bytes,
+    sha256: row.sha256,
+    updatedAt: row.created_at instanceof Date ? row.created_at : new Date(row.created_at),
+  };
+}
+
+export async function downloadAttendanceTrackerWorkbook(input: unknown) {
+  await requireAttendanceTracker();
+  const { workbookId } = parseInput(z.object({ workbookId: z.string().uuid() }).strict(), input);
+  const latest = await readLatestRegisteredWorkbookFile(workbookId);
+  return {
+    versionId: latest.versionId,
+    versionNumber: latest.versionNumber,
+    filename: latest.filename,
+    base64: latest.bytes.toString("base64"),
+    sha256: latest.sha256,
+  };
+}
+
+const trackerUploadSchema = z
+  .object({
+    workbookId: z.string().uuid(),
+    baseVersionId: z.string().uuid().optional(),
+    filename: z.string().min(5).max(255),
+    fileBase64: z.string().min(1).max(35_000_000),
+  })
+  .strict();
+
+export async function saveUploadedWorkbookForActor(input: {
+  actorId: string;
+  workbookId: string;
+  baseVersionId?: string | undefined;
+  filename: string;
+  fileBase64: string;
+  source: "browser-upload" | "excel-webdav";
+}) {
+  let uploaded: Awaited<ReturnType<typeof inspectRegisteredWorkbook>>;
+  try {
+    uploaded = await inspectRegisteredWorkbook(input.filename, input.fileBase64);
+  } catch (error) {
+    throw new AppError(error instanceof Error ? error.message : "The XLSM file could not be read.");
+  }
+
+  const workbookRows = await all<
+    Array<
+      RowDataPacket & {
+        cycle_id: string;
+        cycle_type: "CALENDAR_YEAR" | "ACADEMIC_CYCLE";
+        cycle_label: string;
+        department_group: "BASIC_ED" | "COLLEGE" | "NON_TEACHING";
+      }
+    >
+  >(
+    `SELECT c.id AS cycle_id,c.cycle_type,c.cycle_label,r.department_group
+    FROM attendance_workbook_registry r
+    JOIN attendance_workbook_cycles c ON c.id=r.cycle_id
+    WHERE r.id=? LIMIT 1`,
+    [input.workbookId],
+  );
+  const workbook = workbookRows[0];
+  if (!workbook) throw new AppError("The selected attendance tracker was not found.");
+
+  const operationId = randomUUID();
+  return withCycleLock(workbook.cycle_type, workbook.cycle_label, async () => {
+    const root = await privateWorkbookRoot();
+    let createdFile: string | null = null;
+    let createdVersionId: string | null = null;
+    try {
+      const saved = await withTransaction(async (db) => {
+        const latestRows = await all<
+          Array<
+            RowDataPacket & {
+              id: string;
+              sha256: string;
+              version_number: number;
+              original_filename: string;
+            }
+          >
+        >(
+          `SELECT id,sha256,version_number,original_filename
+          FROM attendance_workbook_versions
+          WHERE workbook_id=? ORDER BY version_number DESC LIMIT 1 FOR UPDATE`,
+          [input.workbookId],
+          db,
+        );
+        const latest = latestRows[0];
+        if (latest && uploaded.fingerprint.sha256 === latest.sha256) {
+          return {
+            versionId: latest.id,
+            versionNumber: Number(latest.version_number),
+            filename: latest.original_filename,
+            sha256: latest.sha256,
+            duplicate: true,
+          };
+        }
+        if (latest && input.baseVersionId && latest.id !== input.baseVersionId) {
+          throw new AppError(
+            "A newer version of this workbook was uploaded while you were editing. Reopen the latest copy first, then apply your changes.",
+          );
+        }
+
+        const versionId = randomUUID();
+        const versionNumber = Number(latest?.version_number ?? 0) + 1;
+        const filePath = versionPath(root, workbook.cycle_id, input.workbookId, versionId);
+        await mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
+        await writeFile(filePath, uploaded.bytes, { flag: "wx", mode: 0o600 });
+        createdFile = filePath;
+        createdVersionId = versionId;
+        await run(
+          `INSERT INTO attendance_workbook_versions
+          (id,workbook_id,version_number,original_filename,sha256,byte_size,created_by)
+          VALUES (?,?,?,?,?,?,?)`,
+          [
+            versionId,
+            input.workbookId,
+            versionNumber,
+            latest?.original_filename ?? uploaded.filename,
+            uploaded.fingerprint.sha256,
+            uploaded.fingerprint.bytes,
+            input.actorId,
+          ],
+          db,
+        );
+        return {
+          versionId,
+          versionNumber,
+          filename: latest?.original_filename ?? uploaded.filename,
+          sha256: uploaded.fingerprint.sha256,
+          duplicate: false,
+        };
+      });
+      createdFile = null;
+      if (saved.duplicate) return saved;
+
+      const authoritative = isExcelAuthoritative();
+      const payloadHash = createHash("sha256")
+        .update(`${input.workbookId}\0${input.baseVersionId ?? ""}\0${saved.sha256}`)
+        .digest("hex");
+      await recordWorkbookSyncAuditEvent({
+        operationId,
+        eventKey: `version:${saved.versionId}`,
+        group: workbook.department_group,
+        actorId: input.actorId,
+        sourceVersion: saved.sha256,
+        payloadHash,
+        eventType: authoritative ? "APPLIED" : "BLOCKED",
+        rowsSeen: 0,
+        changesDetected: 0,
+        details: {
+          workbookId: input.workbookId,
+          versionId: saved.versionId,
+          source: input.source,
+          ...(authoritative ? {} : { blocker: "HR_CALENDAR_VALIDATION_REQUIRED" }),
+        },
+        message: authoritative
+          ? `Workbook saved via ${input.source}; running automatic Excel record synchronization.`
+          : `Workbook saved via ${input.source}; attendance and leave writes await HR calendar validation.`,
+      });
+      const recordSync = await auditUploadedWorkbookRecords({
+        root,
+        workbookId: input.workbookId,
+        versionId: saved.versionId,
+        operationId,
+        actorId: input.actorId,
+        group: workbook.department_group,
+        bytes: uploaded.bytes,
+      });
+      return { ...saved, recordSync };
+    } catch (error) {
+      if (createdFile && createdVersionId) {
+        await safeRemoveUnregisteredWorkbookFile(
+          createdFile,
+          createdVersionId,
+          `attendance-workbook-${input.source}`,
+        );
+      }
+      throw error;
+    }
+  });
+}
+
+export async function uploadAttendanceTrackerWorkbook(input: unknown) {
+  const actor = await requireAttendanceTracker();
+  const data = parseInput(trackerUploadSchema, input);
+  return saveUploadedWorkbookForActor({
+    actorId: actor.id,
+    workbookId: data.workbookId,
+    baseVersionId: data.baseVersionId,
+    filename: data.filename,
+    fileBase64: data.fileBase64,
+    source: "browser-upload",
+  });
+}
+
 const connectorTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const connectorOperationSchema = z
   .object({
@@ -712,15 +959,17 @@ export async function issueAttendanceWorkbookConnector(input: unknown) {
 
 function attendanceAdminRowAllowed(row: {
   email: string;
+  account_role?: string;
   is_super_admin: number;
   profile_complete: number;
   must_change_password: number;
   hrdo_role: string | null;
   hrdo_external: number | null;
 }) {
+  const centralAdmin = row.is_super_admin === 1 || row.account_role === "admin";
   return (
-    attendanceInstitutionalEmail(row.email) &&
-    (row.is_super_admin === 1 || (row.hrdo_role === "hrdo_admin" && !row.hrdo_external)) &&
+    (centralAdmin || attendanceInstitutionalEmail(row.email)) &&
+    (centralAdmin || (row.hrdo_role === "hrdo_admin" && !row.hrdo_external)) &&
     row.profile_complete === 1 &&
     row.must_change_password === 0
   );
@@ -764,11 +1013,14 @@ async function authenticatedConnector(
     LEFT JOIN attendance_excel_sessions x ON x.connector_id=c.id
     LEFT JOIN attendance_excel_devices d ON d.id=x.device_id
     LEFT JOIN attendance_sessions s ON s.token_hash=x.website_session_hash AND s.user_id=c.created_by
+    LEFT JOIN sessions ms ON ms.token_hash=x.website_session_hash AND ms.user_id=c.created_by
+      AND (u.role='admin' OR u.is_super_admin=1)
     WHERE c.revoked_at IS NULL AND (
       (c.token_hash=? AND x.connector_id IS NULL AND ? IS NULL)
       OR (x.token_hash=? AND d.credential_hash=? AND d.revoked_at IS NULL
         AND x.expires_at>CURRENT_TIMESTAMP(3) AND x.absolute_expiry>CURRENT_TIMESTAMP(3)
-        AND d.expires_at>CURRENT_TIMESTAMP(3) AND s.expires_at>CURRENT_TIMESTAMP(3))
+        AND d.expires_at>CURRENT_TIMESTAMP(3)
+        AND (s.expires_at>CURRENT_TIMESTAMP(3) OR ms.expires_at>CURRENT_TIMESTAMP(3)))
     ) LIMIT 1 ${db ? "FOR UPDATE" : ""}`,
     [
       tokenHash,

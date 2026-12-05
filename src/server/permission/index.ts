@@ -125,7 +125,7 @@ function createTemporaryPassword() {
 async function requirePermissionSignatoryManager() {
   const current = await requireViewer();
   if (!canManagePermissionSignatories(current)) {
-    throw new AppError("Only Super Admins can manage Permission Slip signatories.");
+    throw new AppError("Only administrators can manage Permission Slip signatories.");
   }
   return current;
 }

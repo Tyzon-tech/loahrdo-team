@@ -28,9 +28,9 @@ export function permissionRoleFor(account: {
 }
 
 export function canManagePermissionSignatories(
-  viewer: Pick<PermissionViewer, "isSuperAdmin"> | null | undefined,
+  viewer: { role?: string; isSuperAdmin?: boolean } | null | undefined,
 ) {
-  return viewer?.isSuperAdmin === true;
+  return viewer?.isSuperAdmin === true || viewer?.role === "admin";
 }
 
 export function isPermissionHead(viewer: PermissionViewer | null | undefined) {

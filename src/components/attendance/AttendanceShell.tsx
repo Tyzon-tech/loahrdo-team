@@ -1,14 +1,14 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { CalendarDays, ClipboardCheck, LogOut, UserRound } from "lucide-react";
+import { ArrowLeft, CalendarDays, ClipboardCheck, LogOut, UserRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   attendanceAdminAllowed,
   attendanceTrackerAllowed,
   type AttendanceViewer,
 } from "@/lib/attendance-access";
-import { attendanceLogoutFn } from "@/server-functions";
+import { attendanceLogoutFn, logoutFn } from "@/server-functions";
 import { unwrap } from "@/lib/api";
 
 export function AttendanceShell({
@@ -23,14 +23,18 @@ export function AttendanceShell({
   const [error, setError] = useState("");
   const admin = attendanceAdminAllowed(user);
   const tracker = attendanceTrackerAllowed(user);
+  const centralAdmin = user.accountRole === "admin" || user.role === "SUPER_ADMIN";
   async function signOut() {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
       await unwrap(attendanceLogoutFn());
+      if (centralAdmin) {
+        await unwrap(logoutFn());
+      }
       cache.clear();
-      window.location.assign("/leaves/login");
+      window.location.assign(centralAdmin ? "/" : "/leaves/login");
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Unable to sign out.");
       setBusy(false);
@@ -45,6 +49,7 @@ export function AttendanceShell({
           <p className="mt-1 text-xs opacity-80">Leave & Attendance</p>
         </div>
         <nav aria-label="Leave and Attendance navigation" className="flex-1 space-y-1 py-3">
+          {centralAdmin && <PortalLink to="/admin" label="Back to Admin Portal" icon={ArrowLeft} />}
           <PortalLink
             to={admin ? "/admin/late-absences" : "/leaves"}
             label={admin ? "Sync & Claims" : "My Leave & Attendance"}
@@ -86,6 +91,11 @@ export function AttendanceShell({
           aria-label="Mobile attendance navigation"
           className="flex flex-wrap gap-2 border-b bg-card p-3 md:hidden"
         >
+          {centralAdmin && (
+            <Button asChild size="sm" variant="outline">
+              <Link to="/admin">Admin Portal</Link>
+            </Button>
+          )}
           <Button asChild size="sm" variant="outline">
             <Link to={admin ? "/admin/late-absences" : "/leaves"}>
               {admin ? "Sync & Claims" : "Attendance"}
@@ -127,6 +137,7 @@ function PortalLink({
   icon: Icon,
 }: {
   to:
+    | "/admin"
     | "/leaves"
     | "/leaves/account"
     | "/leaves/requests"

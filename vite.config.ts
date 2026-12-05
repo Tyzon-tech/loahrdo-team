@@ -1,3 +1,4 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
 import tailwindcss from "@tailwindcss/vite";
 import viteReact from "@vitejs/plugin-react";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
@@ -24,8 +25,38 @@ function isolatedLeaveWriteBackStartup(): Plugin {
   };
 }
 
+function webDavOptionsDevMiddleware(): Plugin {
+  return {
+    name: "attendance-webdav-options",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.stack.unshift({
+        route: "",
+        handle(req: IncomingMessage, res: ServerResponse, next: () => void) {
+          if (
+            req.method === "OPTIONS" &&
+            (req.url === "/api/attendance/webdav" || req.url?.startsWith("/api/attendance/webdav/"))
+          ) {
+            res.statusCode = 200;
+            res.setHeader("DAV", "1, 2");
+            res.setHeader("MS-Author-Via", "DAV");
+            res.setHeader("Allow", "OPTIONS, GET, HEAD, PUT, PROPFIND, LOCK, UNLOCK");
+            res.setHeader("Public", "OPTIONS, GET, HEAD, PUT, PROPFIND, LOCK, UNLOCK");
+            res.setHeader("Cache-Control", "private, max-age=0, must-revalidate");
+            res.setHeader("Content-Length", "0");
+            res.end();
+            return;
+          }
+          next();
+        },
+      });
+    },
+  };
+}
+
 export default defineConfig({
   plugins: [
+    webDavOptionsDevMiddleware(),
     isolatedLeaveWriteBackStartup(),
     tanstackStart({
       // Use the SSR error wrapper instead of TanStack Start's default server entry.

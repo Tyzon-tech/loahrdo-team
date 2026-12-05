@@ -51,8 +51,12 @@ describe("Permission Slip access", () => {
     ).toBe("employee");
   });
 
-  it("allows only Super Admins to manage Permission Slip signatories", () => {
+  it("allows Admins and Super Admins to manage Permission Slip signatories", () => {
     expect(canManagePermissionSignatories({ isSuperAdmin: true })).toBe(true);
+    expect(canManagePermissionSignatories({ role: "admin", isSuperAdmin: false })).toBe(true);
+    expect(canManagePermissionSignatories({ role: "requisitioner", isSuperAdmin: false })).toBe(
+      false,
+    );
     expect(canManagePermissionSignatories({ isSuperAdmin: false })).toBe(false);
     expect(canManagePermissionSignatories(null)).toBe(false);
   });

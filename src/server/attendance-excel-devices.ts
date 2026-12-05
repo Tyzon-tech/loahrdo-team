@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { getCookie, getRequestHeader } from "@tanstack/react-start/server";
 import type { RowDataPacket } from "mysql2/promise";
 import { z } from "zod";
+import { canAccessAdminPortal } from "@/lib/access";
 import { attendanceTrackerAllowed } from "@/lib/attendance-access";
 import {
   workbookLaunchTokenSchema as secret,
@@ -39,7 +40,9 @@ const browserRequest = z.discriminatedUnion("action", [
 
 export async function attendanceExcelBrowser(input: unknown) {
   const actor = await requireAttendanceSession();
-  const session = getCookie(ATTENDANCE_SESSION_COOKIE);
+  const centralAdmin = canAccessAdminPortal(actor.accountRole, actor.role === "SUPER_ADMIN");
+  const session =
+    getCookie(ATTENDANCE_SESSION_COOKIE) ?? (centralAdmin ? getCookie("loa_session") : undefined);
   if (
     !session ||
     !attendanceTrackerAllowed(actor) ||
@@ -201,9 +204,12 @@ export async function attendanceExcelDevice(input: unknown, bearer: string | nul
       `SELECT t.id,t.user_id,t.website_session_hash,t.workbook_id,t.device_id,${excelActorColumns}
        FROM attendance_excel_tickets t JOIN users u ON u.id=t.user_id
        LEFT JOIN hrdo_users h ON h.email=u.email
-       JOIN attendance_sessions s ON s.token_hash=t.website_session_hash AND s.user_id=t.user_id
+       LEFT JOIN attendance_sessions s ON s.token_hash=t.website_session_hash AND s.user_id=t.user_id
+       LEFT JOIN sessions ms ON ms.token_hash=t.website_session_hash AND ms.user_id=t.user_id
+         AND (u.role='admin' OR u.is_super_admin=1)
        WHERE t.token_hash=? AND t.origin=? AND t.consumed_at IS NULL
-         AND t.expires_at>CURRENT_TIMESTAMP(3) AND s.expires_at>CURRENT_TIMESTAMP(3) FOR UPDATE`,
+         AND t.expires_at>CURRENT_TIMESTAMP(3)
+         AND (s.expires_at>CURRENT_TIMESTAMP(3) OR ms.expires_at>CURRENT_TIMESTAMP(3)) FOR UPDATE`,
       [hash(data.ticket), data.origin],
       db,
     );

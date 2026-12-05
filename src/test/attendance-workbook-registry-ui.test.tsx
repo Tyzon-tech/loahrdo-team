@@ -1,15 +1,18 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const server = vi.hoisted(() => ({
   list: vi.fn(),
   trackers: vi.fn(),
   register: vi.fn(),
   load: vi.fn(),
+  downloadTracker: vi.fn(),
+  uploadTracker: vi.fn(),
   devices: vi.fn(),
   browser: vi.fn(),
   launch: vi.fn(),
+  webdavLaunch: vi.fn(),
   revokeConnector: vi.fn(),
 }));
 
@@ -24,15 +27,22 @@ vi.mock("@/server-functions", () => ({
   listAttendanceWorkbookRegistryFn: server.list,
   registerAttendanceWorkbookFn: server.register,
   loadRegisteredAttendanceWorkbookFn: server.load,
+  downloadAttendanceTrackerWorkbookFn: server.downloadTracker,
+  uploadAttendanceTrackerWorkbookFn: server.uploadTracker,
   attendanceExcelDeviceAdminFn: server.devices,
   attendanceExcelBrowserFn: server.browser,
   createAttendanceWorkbookLaunchFn: server.launch,
+  createAttendanceWebDavLaunchFn: server.webdavLaunch,
   revokeAttendanceWorkbookConnectorFn: server.revokeConnector,
 }));
 
 import { AttendanceWorkbookRegistry } from "@/components/attendance/AttendanceWorkbookRegistry";
 
 import { AttendanceTracker } from "@/components/attendance/AttendanceTracker";
+
+beforeEach(() => {
+  server.browser.mockResolvedValue({ ok: true, data: { serverId: "server-id" } });
+});
 
 afterEach(() => {
   cleanup();
@@ -169,25 +179,6 @@ it("revokes a workstation from restricted settings without rendering credentials
   );
 });
 
-function tracker(editing: string) {
-  return {
-    ok: true,
-    data: [
-      {
-        cycleId: "cycle",
-        cycleType: "CALENDAR_YEAR",
-        cycleLabel: "2028",
-        workbookId: "workbook-id",
-        group: "BASIC_ED",
-        filename: "staff.xlsm",
-        currentUploadVerified: false,
-        lastFileSyncAt: null,
-        editing,
-      },
-    ],
-  };
-}
-
 it("keeps historical downloads and connector diagnostics in settings", async () => {
   server.list.mockResolvedValue(catalog());
   renderRegistry();
@@ -215,6 +206,27 @@ it("shows an actionable server error when tracker data cannot load", async () =>
   );
 });
 
+function tracker(editing: "available" | "in-use" | "unavailable") {
+  return {
+    ok: true as const,
+    data: [
+      {
+        cycleId: "cycle",
+        cycleType: "CALENDAR_YEAR" as const,
+        cycleLabel: "2028",
+        workbookId: "workbook-id",
+        latestVersionId: "11111111-1111-4111-8111-111111111111",
+        versionNumber: 2,
+        group: "BASIC_ED" as const,
+        filename: "staff.xlsm",
+        currentUploadVerified: false,
+        lastFileSyncAt: null,
+        editing,
+      },
+    ],
+  };
+}
+
 it("blocks editing while leased and does not count availability as synchronization", async () => {
   server.trackers.mockResolvedValue(tracker("in-use"));
   renderWithQuery(<AttendanceTracker actorId="staff" />);
@@ -225,71 +237,79 @@ it("blocks editing while leased and does not count availability as synchronizati
   expect(screen.queryByText(/SHA-256|workbook-id|workstation name|PowerShell/i)).toBeNull();
 });
 
-it("opens a ready personnel workbook through the loa-excel protocol", async () => {
-  server.trackers.mockResolvedValue(tracker("available"));
-  server.launch.mockResolvedValue({
-    ok: true,
-    data: {
-      token: "t".repeat(43),
-      uri: `loa-excel://open?token=${"t".repeat(43)}&workbook=workbook-id`,
-      expiresInSeconds: 300,
-    },
-  });
-  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+it("requires one-time authorization and provides the portable installer", async () => {
+  server.trackers.mockResolvedValue(tracker("unavailable"));
   renderWithQuery(<AttendanceTracker actorId="staff" />);
-
-  fireEvent.click(await screen.findByRole("button", { name: "Open in Microsoft Excel" }));
-  await waitFor(() =>
-    expect(server.launch).toHaveBeenCalledWith({
-      data: { workbookId: "workbook-id", origin: window.location.origin },
-    }),
+  expect(await screen.findByRole("button", { name: "Open in Microsoft Excel" })).toBeDisabled();
+  expect(screen.getByRole("link", { name: "Download Excel Connector" })).toHaveAttribute(
+    "href",
+    "/downloads/LOA-Excel-Connector.zip",
   );
-  expect(click).toHaveBeenCalled();
-  expect(await screen.findByText(/Launch request sent/)).toBeInTheDocument();
-  click.mockRestore();
+  expect(screen.getByRole("button", { name: "Authorize this workstation" })).toBeEnabled();
+  expect(server.webdavLaunch).not.toHaveBeenCalled();
 });
 
-it("uses one paired workstation to open a tracker with no legacy connector", async () => {
+it("pairs once then opens through the signed native connector instead of WebDAV", async () => {
   server.trackers.mockResolvedValue(tracker("unavailable"));
   server.browser.mockImplementation(async ({ data }) => {
-    if (data.action === "server-identity") {
-      return { ok: true, data: { serverId: "a".repeat(64) } };
+    switch (data.action) {
+      case "server-identity":
+        return { ok: true, data: { serverId: "server-id" } };
+      case "pair":
+        return {
+          ok: true,
+          data: { id: "ticket-id", serverId: "server-id", uri: "loa-excel://pair?ticket=test" },
+        };
+      case "pair-status":
+        return { ok: true, data: { deviceId: "device-id" } };
+      case "device-status":
+        return { ok: true, data: { deviceId: "device-id", online: true } };
+      case "launch":
+        return { ok: true, data: { uri: "loa-excel://session?ticket=test" } };
     }
-    if (data.action === "pair") {
-      return {
-        ok: true,
-        data: {
-          id: "pair",
-          serverId: "a".repeat(64),
-          uri: "loa-excel://pair?ticket=disposable&origin=http%3A%2F%2Flocalhost%3A8080",
-        },
-      };
-    }
-    if (data.action === "pair-status" || data.action === "device-status") {
-      return { ok: true, data: { deviceId: "device", online: true } };
-    }
-    return { ok: true, data: { uri: "loa-excel://session?ticket=disposable" } };
+    throw new Error("Unexpected action");
   });
-  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const uris: string[] = [];
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    uris.push(this.href);
+  });
   renderWithQuery(<AttendanceTracker actorId="staff" />);
-
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Authorize this workstation" })).toBeEnabled(),
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Authorize this workstation" }));
+  const pair = await screen.findByRole("button", { name: "Authorize this workstation" });
+  await waitFor(() => expect(pair).toBeEnabled());
+  fireEvent.click(pair);
   expect(await screen.findByText("Workstation authorized")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Open in Microsoft Excel" }));
+  const open = screen.getByRole("button", { name: "Open in Microsoft Excel" });
+  expect(open).toBeEnabled();
+  fireEvent.click(open);
   await waitFor(() =>
     expect(server.browser).toHaveBeenCalledWith({
       data: {
         action: "launch",
-        deviceId: "device",
         workbookId: "workbook-id",
         origin: window.location.origin,
+        deviceId: "device-id",
       },
     }),
   );
-  expect(server.launch).not.toHaveBeenCalled();
-  expect(await screen.findByText(/Launch request sent/)).toBeInTheDocument();
-  expect(click).toHaveBeenCalledTimes(2);
+  expect(uris).toEqual(["loa-excel://pair?ticket=test", "loa-excel://session?ticket=test"]);
+  expect(server.webdavLaunch).not.toHaveBeenCalled();
+  expect(await screen.findByText(/Launch request sent to LOA Excel Connector/)).toBeInTheDocument();
+});
+
+it("does not launch a revoked remembered workstation", async () => {
+  window.localStorage.setItem("loa-attendance-workstation:server-id", "revoked");
+  server.trackers.mockResolvedValue(tracker("available"));
+  server.browser.mockImplementation(async ({ data }) => ({
+    ok: true,
+    data: data.action === "server-identity" ? { serverId: "server-id" } : { deviceId: null },
+  }));
+  renderWithQuery(<AttendanceTracker actorId="staff" />);
+  await waitFor(() =>
+    expect(server.browser).toHaveBeenCalledWith({
+      data: { action: "device-status", id: "revoked" },
+    }),
+  );
+  expect(screen.getByRole("button", { name: "Open in Microsoft Excel" })).toBeDisabled();
 });

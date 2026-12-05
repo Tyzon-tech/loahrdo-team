@@ -370,12 +370,22 @@ export async function approveAttendanceClaim(input: unknown) {
 export async function getAttendanceAdmin() {
   await requireAttendanceAdmin();
   const [sources, audits, claims, profiles, explanations, incidents] = await Promise.all([
-    all<Source[]>("SELECT * FROM sheet_sources ORDER BY staff_group"),
-    all<Audit[]>("SELECT * FROM sync_audit_logs ORDER BY started_at DESC LIMIT 50"),
-    all<Claim[]>(`SELECT c.*, u.name AS account_name, u.email FROM attendance_profile_claims c
-      JOIN users u ON u.id = c.user_id WHERE c.status <> 'APPROVED' ORDER BY c.requested_at`),
+    all<Source[]>(
+      "SELECT staff_group, sync_status, last_synced_at, sync_message FROM sheet_sources ORDER BY staff_group",
+    ),
+    all<Audit[]>(
+      "SELECT id, department_group, status, rows_seen, changes_applied, message, started_at FROM sync_audit_logs ORDER BY started_at DESC LIMIT 50",
+    ),
+    all<Claim[]>(
+      `SELECT c.id, c.department_group, c.last_name, c.first_name, c.middle_initial, c.name_key, c.status,
+              u.name AS account_name, u.email
+       FROM attendance_profile_claims c
+       JOIN users u ON u.id = c.user_id WHERE c.status <> 'APPROVED' ORDER BY c.requested_at`,
+    ),
     all<Profile[]>(
-      "SELECT * FROM hr_sheet_profiles WHERE is_active = 1 ORDER BY department_group, sheet_row_number",
+      `SELECT id, department_group, sheet_row_number, full_name, name_key, claimed_by_user_id,
+              leaves_this_month, leaves_this_year, remaining_el, remaining_sl, remaining_vl, remaining_bl
+       FROM hr_sheet_profiles WHERE is_active = 1 ORDER BY department_group, sheet_row_number`,
     ),
     all<Array<Incident & { account_name: string; email: string; is_current: number }>>(`SELECT
       CONCAT(r.incident_id, ':', r.incident_revision) AS id, i.incident_date, r.code, r.explanation,
@@ -385,7 +395,8 @@ export async function getAttendanceAdmin() {
       JOIN users u ON u.id = r.user_id WHERE r.explanation IS NOT NULL
       ORDER BY r.acknowledged_at DESC LIMIT 100`),
     all<Incident[]>(
-      `SELECT i.* FROM attendance_leave_incidents i
+      `SELECT i.id, i.profile_id, i.incident_date, i.code, i.credited_days, i.revision
+       FROM attendance_leave_incidents i
        JOIN hr_sheet_profiles p ON p.id=i.profile_id
        WHERE p.is_active=1 AND i.is_active=1
          AND i.incident_date BETWEEN p.cycle_start AND p.cycle_end

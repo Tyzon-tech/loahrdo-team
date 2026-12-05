@@ -686,6 +686,14 @@ export const createAttendanceWorkbookLaunchFn = createServerFn({ method: "POST" 
     }),
   );
 
+export const createAttendanceWebDavLaunchFn = createServerFn({ method: "POST" })
+  .validator((input: unknown) => input)
+  .handler(async ({ data }) =>
+    runSafely(async () =>
+      (await import("./server/attendance-webdav")).createAttendanceWebDavLaunch(data),
+    ),
+  );
+
 export const revokeAttendanceWorkbookConnectorFn = createServerFn({ method: "POST" })
   .validator((input: unknown) => input)
   .handler(async ({ data }) =>
@@ -703,6 +711,24 @@ export const loadRegisteredAttendanceWorkbookFn = createServerFn({ method: "POST
       (await import("./server/attendance-workbook-registry")).loadRegisteredAttendanceWorkbook(
         data,
       ),
+    ),
+  );
+
+export const downloadAttendanceTrackerWorkbookFn = createServerFn({ method: "POST" })
+  .validator((input: unknown) => input)
+  .handler(async ({ data }) =>
+    runSafely(async () =>
+      (await import("./server/attendance-workbook-registry")).downloadAttendanceTrackerWorkbook(
+        data,
+      ),
+    ),
+  );
+
+export const uploadAttendanceTrackerWorkbookFn = createServerFn({ method: "POST" })
+  .validator((input: unknown) => input)
+  .handler(async ({ data }) =>
+    runSafely(async () =>
+      (await import("./server/attendance-workbook-registry")).uploadAttendanceTrackerWorkbook(data),
     ),
   );
 

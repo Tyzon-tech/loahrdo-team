@@ -50,7 +50,7 @@ function DirectorLateAbsences() {
     queryKey: ["director-attendance", staffGroup],
     queryFn: () => unwrap(listDirectorAttendanceFn({ data: { staffGroup } })),
     refetchInterval: ATTENDANCE_REFRESH_MS,
-    refetchIntervalInBackground: true,
+    refetchIntervalInBackground: false,
   });
 
   if (data.isPending) return <LoadingScreen label="Loading executive attendance view" />;

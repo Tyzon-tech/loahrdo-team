@@ -134,7 +134,7 @@ async function actor() {
 }
 async function hrReviewerIds(db: Db) {
   const recipients = await all<Array<RowDataPacket & { id: string }>>(
-    "SELECT DISTINCT u.id FROM users u LEFT JOIN hrdo_users h ON h.email=u.email WHERE u.is_super_admin=1 OR (h.is_external=0 AND h.role='hrdo_admin') OR u.email=?",
+    "SELECT DISTINCT u.id FROM users u LEFT JOIN hrdo_users h ON h.email=u.email WHERE u.is_super_admin=1 OR u.role='admin' OR (h.is_external=0 AND h.role='hrdo_admin') OR u.email=?",
     [HRDO_BOOTSTRAP_ADMIN_EMAIL],
     db,
   );

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { STAFF_GROUPS } from "./late-absences";
 import { institutionalEmailAllowed } from "./validation";
 
-export const ATTENDANCE_REFRESH_MS = 5_000;
+export const ATTENDANCE_REFRESH_MS = 20_000;
 
 export const DEPARTMENT_LABELS = {
   NON_TEACHING: "Non-Teaching",

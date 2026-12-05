@@ -28,7 +28,8 @@ describe("Super Admin overview", () => {
       .mockResolvedValueOnce([{ pending: 3, completed: 5, rejected: 1 }] as RowDataPacket[])
       .mockResolvedValueOnce([{ pending: 4, completed: 8, rejected: 1 }] as RowDataPacket[])
       .mockResolvedValueOnce([] as RowDataPacket[])
-      .mockResolvedValueOnce([] as RowDataPacket[]);
+      .mockResolvedValueOnce([] as RowDataPacket[])
+      .mockResolvedValueOnce([{ openFlags: 3 }] as RowDataPacket[]);
 
     await expect(listSuperAdminOverview()).resolves.toMatchObject({
       totals: {
@@ -43,6 +44,7 @@ describe("Super Admin overview", () => {
         transportation: { pending: 7, completed: 12, rejected: 2 },
         coe: { pending: 3, completed: 5, rejected: 1 },
         permissionSlip: { pending: 4, completed: 8, rejected: 1 },
+        lateAbsences: { pending: 3 },
       },
     });
   });

@@ -7,6 +7,7 @@ import {
   canViewAllRequests,
   canViewSiteAnalytics,
   canViewRequest,
+  isVehiclePortalPath,
 } from "@/lib/access";
 import type { Role } from "@/lib/types";
 
@@ -70,5 +71,20 @@ describe("access rules", () => {
     expect(canAccessAdminPortal("admin")).toBe(true);
     expect(canAccessAdminPortal("requisitioner")).toBe(false);
     expect(canAccessAdminPortal("requisitioner", true)).toBe(true);
+  });
+
+  it("identifies Vehicle Trip Ticket paths separately from main header or admin routes", () => {
+    for (const path of [
+      "/requests/new",
+      "/requests",
+      "/dashboard",
+      "/vehicles",
+      "/notifications",
+    ]) {
+      expect(isVehiclePortalPath(path)).toBe(true);
+    }
+    for (const path of [undefined, "", "/admin", "/profile", "/receipts", "/trip-archive"]) {
+      expect(isVehiclePortalPath(path)).toBe(false);
+    }
   });
 });

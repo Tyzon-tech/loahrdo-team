@@ -299,10 +299,12 @@ describe.skipIf(!safe)("attendance acceptance against isolated MySQL", () => {
         cycleLabel: "2028",
         cycleType: "CALENDAR_YEAR",
         workbookId: initial.workbookId,
+        latestVersionId: initial.versionId,
+        versionNumber: 1,
         group: "BASIC_ED",
         filename: "calendar.xlsm",
         currentUploadVerified: false,
-        lastFileSyncAt: null,
+        lastFileSyncAt: expect.any(String),
         editing: "unavailable",
       });
       await expect(listAttendanceWorkbookRegistry()).rejects.toThrow("Only HRDO administrators");
@@ -547,7 +549,7 @@ describe.skipIf(!safe)("attendance acceptance against isolated MySQL", () => {
       expect((await listAttendanceTrackers())[0]).toMatchObject({
         editing: "available",
         currentUploadVerified: false,
-        lastFileSyncAt: null,
+        lastFileSyncAt: expect.any(String),
       });
       const launch = await createAttendanceWorkbookLaunch({
         workbookId: workbook.id,

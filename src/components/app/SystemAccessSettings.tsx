@@ -2,8 +2,11 @@ import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { LoadingPanel } from "@/components/app/LoadingPanel";
 import { unwrap } from "@/lib/api";
+import type { Role } from "@/lib/types";
+import { ROLE_TITLES } from "@/lib/workflow";
 import { listSystemAccessUsersFn, setSystemAccessAssignmentFn } from "@/server-functions";
 
 type AccessSystem = "super_admin" | "permission_slip_admin";
@@ -12,6 +15,7 @@ export function SystemAccessSettings({ currentUserId }: { currentUserId: string 
   const queryClient = useQueryClient();
   const updateLock = useRef(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [search, setSearch] = useState("");
   const query = useQuery({
     queryKey: ["system-access-users"],
     queryFn: () => unwrap(listSystemAccessUsersFn()),
@@ -69,16 +73,44 @@ export function SystemAccessSettings({ currentUserId }: { currentUserId: string 
     );
   }
 
+  const users = query.data ?? [];
+  const superAdminCount = users.filter((user) => user.isSuperAdmin).length;
+  const permissionAdminCount = users.filter((user) => user.isPermissionSlipAdmin).length;
+  const term = search.trim().toLowerCase();
+  const visible = term
+    ? users.filter(
+        (user) => user.name.toLowerCase().includes(term) || user.email.toLowerCase().includes(term),
+      )
+    : users;
+
   return (
     <section className="space-y-3" aria-label="System access">
       <p className="max-w-3xl text-sm text-muted-foreground">
         Super Admins can manage access across the system. Permission Slip Admins can view the
         pending queue, but only assigned signatories can approve or reject requests.
       </p>
-      {query.data?.length ? (
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <p className="text-sm">
+          <span className="font-semibold tabular-nums">{superAdminCount}</span> Super Admin
+          {superAdminCount === 1 ? "" : "s"} ·{" "}
+          <span className="font-semibold tabular-nums">{permissionAdminCount}</span> Permission Slip
+          Admin{permissionAdminCount === 1 ? "" : "s"} ·{" "}
+          <span className="tabular-nums">{users.length}</span> accounts
+        </p>
+        <Input
+          type="search"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          placeholder="Search name or email"
+          aria-label="Search accounts"
+          className="h-11 sm:max-w-xs"
+        />
+      </div>
+      {visible.length ? (
         <ul className="divide-y rounded-md border bg-background">
-          {query.data.map((user) => {
+          {visible.map((user) => {
             const selfRoot = user.id === currentUserId && user.isSuperAdmin;
+            const lastSuperAdmin = user.isSuperAdmin && superAdminCount <= 1;
             return (
               <li
                 key={user.id}
@@ -87,22 +119,32 @@ export function SystemAccessSettings({ currentUserId }: { currentUserId: string 
                 <div className="min-w-0">
                   <p className="truncate font-medium">{user.name}</p>
                   <p className="break-all text-sm text-muted-foreground">{user.email}</p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {ROLE_TITLES[user.role as Role] ?? user.role}
+                  </p>
                 </div>
                 <fieldset className="grid min-w-0 gap-3 sm:grid-cols-2">
                   <legend className="sr-only">Access for {user.name}</legend>
                   <label className="flex min-h-11 items-center gap-2 text-sm">
                     <Checkbox
                       checked={user.isSuperAdmin}
-                      disabled={selfRoot || isSaving}
+                      disabled={selfRoot || lastSuperAdmin || isSaving}
                       onCheckedChange={(checked) =>
                         void updateAccess(user, "super_admin", checked === true)
                       }
                       aria-label={`Super Admin access for ${user.name}${
-                        selfRoot ? " (self-removal disabled)" : ""
+                        selfRoot
+                          ? " (self-removal disabled)"
+                          : lastSuperAdmin
+                            ? " (last Super Admin)"
+                            : ""
                       }`}
                     />
                     <span>
                       Super Admin{selfRoot && <span className="text-muted-foreground"> (you)</span>}
+                      {!selfRoot && lastSuperAdmin && (
+                        <span className="text-muted-foreground"> (last one)</span>
+                      )}
                     </span>
                   </label>
                   <label className="flex min-h-11 items-center gap-2 text-sm">
@@ -126,7 +168,9 @@ export function SystemAccessSettings({ currentUserId }: { currentUserId: string 
         </ul>
       ) : (
         <p className="rounded-md border bg-background p-4 text-sm text-muted-foreground">
-          No institutional accounts are available to assign.
+          {term
+            ? `No accounts match "${search.trim()}".`
+            : "No institutional accounts are available to assign."}
         </p>
       )}
     </section>

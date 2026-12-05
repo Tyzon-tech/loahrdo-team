@@ -1,5 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { createFileRoute } from "@tanstack/react-router";
+import { canAccessAdminPortal, isVehiclePortalPath } from "@/lib/access";
+import { AppError } from "@/lib/errors";
 import { googleAccountProblem, googleSignInDestination, safeSignInNext } from "@/lib/google-signin";
 import { normaliseEmail } from "@/lib/validation";
 import { attendanceInstitutionalEmail } from "@/lib/attendance";
@@ -182,8 +184,12 @@ export const Route = createFileRoute("/api/auth/google/callback")({
             const {
               ensureAttendanceGoogleAccount,
               createAttendanceSession,
+              isAttendanceCentralAdmin,
               ATTENDANCE_SESSION_COOKIE,
             } = await import("@/server/attendance-auth");
+            if (await isAttendanceCentralAdmin(email)) {
+              return failure("google_admin_header", cleared, mode);
+            }
             const id = await ensureAttendanceGoogleAccount(email, identity.name);
             const { token, maxAge, user } = await createAttendanceSession(id);
             const cookie = `${ATTENDANCE_SESSION_COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure ? "; Secure" : ""}`;
@@ -252,10 +258,6 @@ export const Route = createFileRoute("/api/auth/google/callback")({
           if (domainProblem) return failure(domainProblem, cleared, mode);
 
           const requisitionerAccount = await ensureGoogleRequisitionerAccount(email);
-          const problem = googleAccountProblem(email, requisitionerAccount.role);
-          if (problem) return failure(problem, cleared, mode);
-
-          const { token, maxAge } = await createSession(requisitionerAccount.id);
           let nextTarget = "";
           try {
             nextTarget = decodeURIComponent(cookieValue(request, GOOGLE_NEXT_COOKIE) ?? "");
@@ -263,6 +265,16 @@ export const Route = createFileRoute("/api/auth/google/callback")({
             nextTarget = "";
           }
           const next = safeSignInNext(nextTarget);
+          if (
+            canAccessAdminPortal(requisitionerAccount.role, requisitionerAccount.isSuperAdmin) &&
+            isVehiclePortalPath(next)
+          ) {
+            return failure("google_admin_header", cleared, mode);
+          }
+          const problem = googleAccountProblem(email, requisitionerAccount.role);
+          if (problem) return failure(problem, cleared, mode);
+
+          const { token, maxAge } = await createSession(requisitionerAccount.id);
           const sessionCookie2 = `${SESSION_COOKIE_NAME}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${
             encryptedCookieRequired() || secure ? "; Secure" : ""
           }`;
@@ -271,6 +283,9 @@ export const Route = createFileRoute("/api/auth/google/callback")({
 
           return redirect(target, [...cleared, sessionCookie2]);
         } catch (error) {
+          if (error instanceof AppError && error.message.includes("main header login")) {
+            return failure("google_admin_header", cleared, mode);
+          }
           console.error(
             `[google-signin] Callback failed: ${error instanceof Error ? error.message : "unknown error"}`,
           );

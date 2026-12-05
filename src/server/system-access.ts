@@ -4,6 +4,7 @@ import { z } from "zod";
 import { AppError, parseInput } from "@/lib/errors";
 import { all, run, withTransaction } from "./db";
 import { requireViewer } from "./auth";
+import type { Role } from "@/lib/types";
 
 const assignmentSchema = z.object({
   userId: z.string().uuid(),
@@ -48,7 +49,6 @@ export async function listSystemAccessUsers() {
   }));
 }
 
-
 export async function listSuperAdminOverview() {
   await requireSuperAdmin();
 
@@ -60,6 +60,7 @@ export async function listSuperAdminOverview() {
     permissionStats,
     recentUsers,
     recentAccess,
+    lateStats,
   ] = await Promise.all([
     all<Array<RowDataPacket & { total: number; active: number }>>(
       `SELECT COUNT(*) AS total,
@@ -71,9 +72,9 @@ export async function listSuperAdminOverview() {
     ),
     all<Array<RowDataPacket & { pending: number; completed: number; rejected: number }>>(
       `SELECT
-           COALESCE(SUM(status LIKE 'pending_%' OR status = 'returned'), 0) AS pending,
+           COALESCE(SUM(status LIKE 'pending_%'), 0) AS pending,
            COALESCE(SUM(status IN ('completed','approved','dispatched')), 0) AS completed,
-           COALESCE(SUM(status = 'rejected'), 0) AS rejected
+           COALESCE(SUM(status = 'returned'), 0) AS rejected
          FROM requests`,
     ),
     all<Array<RowDataPacket & { pending: number; completed: number; rejected: number }>>(
@@ -117,6 +118,9 @@ export async function listSuperAdminOverview() {
          ORDER BY happened_at DESC
          LIMIT 8`,
     ),
+    all<Array<RowDataPacket & { openFlags: number }>>(
+      "SELECT COALESCE(SUM(status = 'OPEN'), 0) AS openFlags FROM leave_discrepancy_flags",
+    ),
   ]);
 
   const transport = transportStats[0];
@@ -158,13 +162,13 @@ export async function listSuperAdminOverview() {
         completed: Number(permission?.completed ?? 0),
         rejected: Number(permission?.rejected ?? 0),
       },
-      lateAbsences: { pending: 0, completed: 0, rejected: 0 },
+      lateAbsences: { pending: Number(lateStats[0]?.openFlags ?? 0), completed: 0, rejected: 0 },
     },
     recentUsers: recentUsers.map((row) => ({
       id: row.id,
       name: row.name,
       email: row.email,
-      role: row.role,
+      role: row.role as Role,
       isSuperAdmin: Boolean(row.is_super_admin),
       isPermissionSlipAdmin: Boolean(row.is_permission_admin),
     })),
@@ -187,7 +191,9 @@ export async function listAdminOperationsOverview() {
   }
 
   const [employees, transportRows, coeRows, permissionRows, late] = await Promise.all([
-    all<Array<RowDataPacket & { total: number }>>("SELECT COUNT(*) AS total FROM hrdo_users"),
+    all<Array<RowDataPacket & { total: number }>>(
+      "SELECT COUNT(*) AS total FROM hrdo_users WHERE role = 'employee'",
+    ),
     all<
       Array<
         RowDataPacket & {
@@ -205,8 +211,8 @@ export async function listAdminOperationsOverview() {
          COALESCE(SUM(status LIKE 'pending_%'), 0) AS pending,
          COALESCE(SUM(status = 'pending_approval'), 0) AS forApproval,
          COALESCE(SUM(status = 'approved'), 0) AS approved,
-         COALESCE(SUM(status = 'rejected'), 0) AS rejected,
-         COALESCE(SUM(status = 'completed'), 0) AS completed
+         COALESCE(SUM(status = 'returned'), 0) AS rejected,
+         COALESCE(SUM(status IN ('completed','approved','dispatched')), 0) AS completed
        FROM requests`,
     ),
     all<
@@ -223,7 +229,7 @@ export async function listAdminOperationsOverview() {
     >(
       `SELECT
          COUNT(*) AS total,
-         COALESCE(SUM(status IN ('pending','under_review','processing','awaiting_review','ready_for_pickup')), 0) AS pending,
+         COALESCE(SUM(status IN ('pending','under_review','correction_requested','processing','awaiting_review','ready_for_pickup')), 0) AS pending,
          COALESCE(SUM(status = 'awaiting_review'), 0) AS forApproval,
          COALESCE(SUM(status = 'released'), 0) AS approved,
          COALESCE(SUM(status = 'rejected'), 0) AS rejected,

@@ -12,6 +12,7 @@ export type GoogleSignInErrorCode =
   | "google_external_domain"
   | "google_no_account"
   | "google_role"
+  | "google_admin_header"
   | "google_session"
   | "google_configuration"
   | "google_token"
@@ -30,6 +31,7 @@ const MESSAGES: Record<GoogleSignInErrorCode, string> = {
   google_no_account:
     "Your institutional Google account is valid. The requisitioner profile will be created automatically on first sign-in. Please try again.",
   google_role: "This is not a requisitioner account. Use the HRDO staff sign-in instead.",
+  google_admin_header: "Admin accounts must sign in through the main header login.",
   google_session:
     "The Google sign-in session expired or could not be verified. Start again from the sign-in page.",
   google_configuration:

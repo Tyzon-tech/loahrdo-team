@@ -101,7 +101,8 @@ describe("Excel deletion & credit restoration with multi-employee shared dates (
       const state = JSON.parse(
         (await readFile(path.join(root!, "isolated-db.json"), "utf8")).replace(/^\uFEFF/, ""),
       ) as { host: string; port: number; user: string; password: string; database: string };
-      expect(state.database).toBe("loa_attendance_test_ac0836fd7f4cd77d");
+      expect(state.database).toMatch(/^loa_attendance_test_[a-f0-9]{16}$/);
+      expect(state.database).toBe(process.env["DB_NAME"]);
       process.env["DB_HOST"] = state.host;
       process.env["DB_PORT"] = String(state.port);
       process.env["DB_USER"] = state.user;

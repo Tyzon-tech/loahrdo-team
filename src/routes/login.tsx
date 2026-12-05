@@ -17,7 +17,7 @@ import {
   SubmitButton,
 } from "@/components/AuthLayout";
 import { googleSignInErrorMessage } from "@/lib/google-signin";
-import { canAccessAdminPortal } from "@/lib/access";
+import { canAccessAdminPortal, isVehiclePortalPath } from "@/lib/access";
 import { SITE, canonical } from "@/lib/site";
 import { loginFn } from "@/server-functions";
 
@@ -45,16 +45,19 @@ export const Route = createFileRoute("/login")({
   },
   beforeLoad: ({ context, search }) => {
     if (context.viewer) {
+      const isCentralAdmin = canAccessAdminPortal(context.viewer.role, context.viewer.isSuperAdmin);
+      const safeRedirect =
+        search.redirect &&
+        search.redirect !== "/login" &&
+        (!isCentralAdmin || !isVehiclePortalPath(search.redirect))
+          ? search.redirect
+          : undefined;
       throw routerRedirect({
         to: context.viewer.needsProfileCompletion
           ? "/complete-profile"
           : context.viewer.mustChangePassword
             ? "/change-password"
-            : search.redirect && search.redirect !== "/login"
-              ? search.redirect
-              : canAccessAdminPortal(context.viewer.role, context.viewer.isSuperAdmin)
-                ? "/admin"
-                : "/dashboard",
+            : (safeRedirect ?? (isCentralAdmin ? "/admin" : "/dashboard")),
       });
     }
   },
@@ -81,6 +84,7 @@ function LoginPage() {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(() => googleSignInErrorMessage(search.error));
+  const isVehicleLogin = isVehiclePortalPath(search.redirect);
   const googleHref = search.redirect
     ? `/api/auth/google?redirect=${encodeURIComponent(search.redirect)}`
     : "/api/auth/google";
@@ -91,7 +95,9 @@ function LoginPage() {
     setBusy(true);
     setError(null);
     try {
-      const result = await loginFn({ data: { email, password } });
+      const result = await loginFn({
+        data: { email, password, portal: isVehicleLogin ? "vhtt" : "header" },
+      });
       if (!result.ok) {
         setError(result.error);
         return;
@@ -109,7 +115,7 @@ function LoginPage() {
     <>
       {busy && <LoadingScreen label="Signing in to LOA" mode="overlay" immediate />}
 
-      <AuthLayout title="Sign In">
+      <AuthLayout title={isVehicleLogin ? "Vehicle Trip Ticket Sign In" : "Sign In"}>
         <form onSubmit={onSubmit} noValidate>
           {error && (
             <p role="alert" className="mb-3 text-sm text-destructive">

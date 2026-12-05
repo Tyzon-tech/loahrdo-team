@@ -165,6 +165,7 @@ const NAV: Record<Role, NavItem[]> = {
     ITEMS.adminHome,
     ITEMS.tripArchive,
     ITEMS.receipts,
+    { ...ITEMS.attendanceAdmin, section: "Portal" },
     { ...ITEMS.phoneDirectory, section: "Account" },
     { ...ITEMS.profileSettings, section: "Account" },
   ],
@@ -209,7 +210,9 @@ function SideNav({
         </p>
         <p className="text-xs opacity-80">
           {centralAdmin
-            ? "Admin Portal"
+            ? user.isSuperAdmin
+              ? "Super Admin Portal"
+              : "Admin Portal"
             : permissionPortal
               ? "Permission Slip System"
               : "Vehicle Reservation & Trip Ticket"}
@@ -449,7 +452,7 @@ export function AppShell({ user, children }: { user: Viewer; children: ReactNode
                 : `${ROLE_TITLES[user.role]} Portal`}
           </span>
           <span className="truncate text-sm font-semibold md:hidden">
-            {permissionPortal ? "Permission Slip" : centralAdmin ? "Admin Portal" : "LOA VRTT"}
+            {permissionPortal ? "Permission Slip" : centralAdmin ? portalTitle : "LOA VRTT"}
           </span>
           <div className="ml-auto flex items-center gap-1.5">
             {!permissionPortal && !centralAdmin && (

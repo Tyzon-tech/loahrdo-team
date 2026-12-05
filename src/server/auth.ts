@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import { deleteCookie, getCookie, getRequestIP, setCookie } from "@tanstack/react-start/server";
 import type { RowDataPacket } from "mysql2/promise";
@@ -104,6 +105,7 @@ async function startSession(userId: string) {
 export interface GoogleSignInAccount {
   id: string;
   role: Role;
+  isSuperAdmin: boolean;
   mustChangePassword: boolean;
   needsProfileCompletion: boolean;
 }
@@ -118,6 +120,7 @@ export async function googleSignInAccount(email: string): Promise<GoogleSignInAc
     ? {
         id: row.id,
         role: row.role,
+        isSuperAdmin: Boolean(row.is_super_admin),
         mustChangePassword: Boolean(row.must_change_password),
         needsProfileCompletion: requiresProfileCompletion(row.profile_complete),
       }
@@ -151,6 +154,7 @@ export async function ensureGoogleRequisitionerAccount(
   return {
     id,
     role: "requisitioner",
+    isSuperAdmin: false,
     mustChangePassword: false,
     needsProfileCompletion: true,
   };
@@ -201,11 +205,15 @@ export async function requireTransportViewer(): Promise<Viewer> {
   return current;
 }
 
+const mainLoginSchema = loginSchema.extend({
+  portal: z.enum(["header", "vhtt"]).optional(),
+});
+
 export async function login(
   input: unknown,
   issueSession: (userId: string) => Promise<void> = startSession,
 ): Promise<{ mustChangePassword: boolean; isAdminPortal: boolean }> {
-  const data = parseInput(loginSchema, input);
+  const data = parseInput(mainLoginSchema, input);
   const email = normaliseEmail(data.email);
 
   checkIpRateLimit(getRequestIP() ?? "unknown");
@@ -221,6 +229,13 @@ export async function login(
   const invalid = new AppError("Incorrect email or password.");
 
   const user = rows[0];
+  if (
+    data.portal === "vhtt" &&
+    user &&
+    canAccessAdminPortal(user.role, Boolean(user.is_super_admin))
+  ) {
+    throw new AppError("Admin accounts must sign in through the main header login.");
+  }
 
   if (!user) {
     const linked = await findLinkedAccount(email);

@@ -663,37 +663,58 @@ async function applyWorkbookSyncPlan(input: {
       );
       assertExpectedCurrent(input.expectedCurrent, orderedProfiles, storedIncidents);
 
+      const storedByProfile = new Map<string, (typeof storedIncidents)[number][]>();
+      for (const incident of storedIncidents) {
+        const list = storedByProfile.get(incident.profile_id);
+        if (list) list.push(incident);
+        else storedByProfile.set(incident.profile_id, [incident]);
+      }
+
       for (const employee of input.incoming.employees) {
         const profile = profileByRow.get(employee.sheetRowNumber)!;
-        await run(
-          `UPDATE hr_sheet_profiles SET cycle_start=?,cycle_end=?,leaves_this_month=?,
-           leaves_this_year=?,remaining_el=?,remaining_sl=?,remaining_vl=?,
-           remaining_bl=IF(? IS NULL,remaining_bl,?),synced_at=CURRENT_TIMESTAMP(3)
-           WHERE id=? AND department_group=? AND sheet_row_number=?`,
-          [
-            employee.cycleStart,
-            employee.cycleEnd,
-            employee.balances.leavesThisMonth,
-            employee.balances.leavesThisYear,
-            employee.balances.remainingEl,
-            employee.balances.remainingSl,
-            employee.balances.remainingVl,
-            employee.balances.remainingBl,
-            employee.balances.remainingBl,
-            profile.id,
-            input.incoming.group,
-            employee.sheetRowNumber,
-          ],
-          db,
-        );
-        mutationCount++;
-        if (input.failAfterMutations === mutationCount) {
-          throw new Error("Injected isolated acceptance transaction failure.");
+        const profileChanged =
+          String(profile.cycle_start).slice(0, 10) !== employee.cycleStart ||
+          String(profile.cycle_end).slice(0, 10) !== employee.cycleEnd ||
+          Number(profile.leaves_this_month) !== employee.balances.leavesThisMonth ||
+          Number(profile.leaves_this_year) !== employee.balances.leavesThisYear ||
+          Number(profile.remaining_el) !== employee.balances.remainingEl ||
+          Number(profile.remaining_sl) !== employee.balances.remainingSl ||
+          Number(profile.remaining_vl) !== employee.balances.remainingVl ||
+          (employee.balances.remainingBl !== null &&
+            Number(profile.remaining_bl) !== employee.balances.remainingBl);
+        if (profileChanged) {
+          await run(
+            `UPDATE hr_sheet_profiles SET cycle_start=?,cycle_end=?,leaves_this_month=?,
+             leaves_this_year=?,remaining_el=?,remaining_sl=?,remaining_vl=?,
+             remaining_bl=IF(? IS NULL,remaining_bl,?),synced_at=CURRENT_TIMESTAMP(3)
+             WHERE id=? AND department_group=? AND sheet_row_number=?`,
+            [
+              employee.cycleStart,
+              employee.cycleEnd,
+              employee.balances.leavesThisMonth,
+              employee.balances.leavesThisYear,
+              employee.balances.remainingEl,
+              employee.balances.remainingSl,
+              employee.balances.remainingVl,
+              employee.balances.remainingBl,
+              employee.balances.remainingBl,
+              profile.id,
+              input.incoming.group,
+              employee.sheetRowNumber,
+            ],
+            db,
+          );
+          mutationCount++;
+          if (input.failAfterMutations === mutationCount) {
+            throw new Error("Injected isolated acceptance transaction failure.");
+          }
         }
+        const profileIncidents = storedByProfile.get(profile.id) ?? [];
         const oldByDate = new Map(
-          storedIncidents
-            .filter((incident) => incident.profile_id === profile.id)
-            .map((incident) => [String(incident.incident_date).slice(0, 10), incident]),
+          profileIncidents.map((incident) => [
+            String(incident.incident_date).slice(0, 10),
+            incident,
+          ]),
         );
         const incomingDates = new Set(employee.incidents.map((incident) => incident.date));
         for (const incident of employee.incidents) {
@@ -738,9 +759,7 @@ async function applyWorkbookSyncPlan(input: {
             throw new Error("Injected isolated acceptance transaction failure.");
           }
         }
-        for (const old of storedIncidents.filter(
-          (incident) => incident.profile_id === profile.id,
-        )) {
+        for (const old of profileIncidents) {
           const date = String(old.incident_date).slice(0, 10);
           if (!old.is_active || incomingDates.has(date)) continue;
           if (old.acknowledged_at) {

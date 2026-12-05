@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import { deleteCookie, getCookie, setCookie } from "@tanstack/react-start/server";
 import type { RowDataPacket } from "mysql2/promise";
 import type { Viewer, Role } from "@/lib/types";
+import { canAccessAdminPortal } from "@/lib/access";
 import type { AttendanceViewer } from "@/lib/attendance-access";
 import { attendanceDestination } from "@/lib/attendance-access";
 import { attendanceInstitutionalEmail } from "@/lib/attendance";
 import { AppError } from "@/lib/errors";
 import { parseInput } from "@/lib/errors";
-import { changePasswordSchema, loginSchema } from "@/lib/validation";
+import { changePasswordSchema, loginSchema, normaliseEmail } from "@/lib/validation";
 import { z } from "zod";
 import { HRDO_BOOTSTRAP_ADMIN_EMAIL } from "@/lib/hrdo";
 import { all, run, withTransaction } from "./db";
@@ -22,6 +23,7 @@ import {
 } from "./session-store";
 
 export const ATTENDANCE_SESSION_COOKIE = "loa_attendance_session";
+const MAIN_SESSION_COOKIE = "loa_session";
 interface AttendanceAccount extends RowDataPacket {
   id: string;
   name: string;
@@ -43,8 +45,8 @@ const accountQuery = `SELECT u.id, u.name, u.email, u.department, u.role, u.is_s
   FROM users u LEFT JOIN hrdo_users h ON h.email = u.email`;
 
 function mapAttendanceViewer(row: AttendanceAccount): AttendanceViewer | null {
-  if (!attendanceInstitutionalEmail(row.email)) return null;
-  if (row.role === "admin" && !row.is_super_admin) return null;
+  const centralAdmin = canAccessAdminPortal(row.role, Boolean(row.is_super_admin));
+  if (!centralAdmin && !attendanceInstitutionalEmail(row.email)) return null;
   const hrdoAdmin =
     !row.hrdo_external &&
     (row.hrdo_role === "hrdo_admin" || row.email.toLowerCase() === HRDO_BOOTSTRAP_ADMIN_EMAIL);
@@ -57,7 +59,11 @@ function mapAttendanceViewer(row: AttendanceAccount): AttendanceViewer | null {
     name: row.name,
     email: row.email,
     department: row.department,
-    role: row.is_super_admin ? "SUPER_ADMIN" : hrdoAdmin ? "HRDO_ADMIN" : "EMPLOYEE",
+    role: row.is_super_admin
+      ? "SUPER_ADMIN"
+      : row.role === "admin" || hrdoAdmin
+        ? "HRDO_ADMIN"
+        : "EMPLOYEE",
     accountRole: row.role,
     hrdoUserId: hrdoAdmin ? row.hrdo_id : null,
     ...(isInternalHrdoStaff ? { isInternalHrdoStaff } : {}),
@@ -69,30 +75,53 @@ function mapAttendanceViewer(row: AttendanceAccount): AttendanceViewer | null {
   };
 }
 
+export async function isAttendanceCentralAdmin(email: string): Promise<boolean> {
+  const rows = await all<Array<RowDataPacket & { role: Role; is_super_admin: number }>>(
+    "SELECT role, is_super_admin FROM users WHERE email = ? LIMIT 1",
+    [normaliseEmail(email)],
+  );
+  return Boolean(rows[0] && canAccessAdminPortal(rows[0].role, Boolean(rows[0].is_super_admin)));
+}
+
 export async function attendanceViewer(): Promise<AttendanceViewer | null> {
-  // Never fall back to the VHTT, COE or Permission Slip cookies.
   const token = readSessionToken(ATTENDANCE_SESSION_COOKIE);
-  if (!token) return null;
-  const tokenHash = sha256(token);
-  const rows = await all<AttendanceAccount[]>(
-    `${accountQuery}
-    JOIN attendance_sessions s ON s.user_id = u.id
-    WHERE s.token_hash = ? AND s.expires_at > NOW() LIMIT 1`,
-    [tokenHash],
-  );
-  const current = rows[0] ? mapAttendanceViewer(rows[0]) : null;
-  if (!current) {
-    deleteCookie(ATTENDANCE_SESSION_COOKIE, { path: "/" });
-    return null;
+  if (token) {
+    const tokenHash = sha256(token);
+    const rows = await all<AttendanceAccount[]>(
+      `${accountQuery}
+      JOIN attendance_sessions s ON s.user_id = u.id
+      WHERE s.token_hash = ? AND s.expires_at > NOW() LIMIT 1`,
+      [tokenHash],
+    );
+    const current = rows[0] ? mapAttendanceViewer(rows[0]) : null;
+    if (!current) {
+      deleteCookie(ATTENDANCE_SESSION_COOKIE, { path: "/" });
+      return null;
+    }
+    await touchPortalSession(
+      "attendance_sessions",
+      ATTENDANCE_SESSION_COOKIE,
+      token,
+      tokenHash,
+      true,
+    );
+    return current;
   }
-  await touchPortalSession(
-    "attendance_sessions",
-    ATTENDANCE_SESSION_COOKIE,
-    token,
-    tokenHash,
-    true,
+
+  // Ordinary module sessions never cross into Leave & Attendance; only central
+  // Admin and Super Admin accounts signed in via the main header login bridge here.
+  const mainToken = readSessionToken(MAIN_SESSION_COOKIE);
+  if (!mainToken) return null;
+  const mainHash = sha256(mainToken);
+  const adminRows = await all<AttendanceAccount[]>(
+    `${accountQuery}
+    JOIN sessions s ON s.user_id = u.id
+    WHERE s.token_hash = ? AND s.expires_at > NOW()
+      AND (u.role = 'admin' OR u.is_super_admin = 1)
+    LIMIT 1`,
+    [mainHash],
   );
-  return current;
+  return adminRows[0] ? mapAttendanceViewer(adminRows[0]) : null;
 }
 
 export async function requireAttendanceSession() {
@@ -125,6 +154,9 @@ export async function attendanceLogin(input: unknown) {
   // The trusted server callback issues only an Attendance session.
   const { login } = await import("./auth");
   const data = parseInput(loginSchema.extend({ redirect: z.string().optional() }).strict(), input);
+  if (await isAttendanceCentralAdmin(data.email)) {
+    throw new AppError("Admin accounts must sign in through the main header login.");
+  }
   let current: AttendanceViewer | null = null;
   await login(data, async (userId) => {
     current = await startAttendanceSession(userId);

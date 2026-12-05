@@ -341,7 +341,7 @@ export async function extractAttendanceWorkbook(
         remainingEl: calculated.get("NW")!,
         remainingSl: calculated.get("NX")!,
         remainingVl: calculated.get("NY")!,
-        remainingBl: null,
+        remainingBl: Math.max(1 - calculated.get("NP")!, 0),
       },
       incidents,
     });

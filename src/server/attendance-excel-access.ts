@@ -17,16 +17,16 @@ export const excelActorColumns = `u.email,u.role AS account_role,u.is_super_admi
   h.must_change_password AS hrdo_must_change_password`;
 
 export function excelActorAllowed(row: ExcelActorRow) {
+  const centralAdmin = row.is_super_admin === 1 || row.account_role === "admin";
   const admin =
     !row.hrdo_external &&
     (row.hrdo_role === "hrdo_admin" || row.email.toLowerCase() === HRDO_BOOTSTRAP_ADMIN_EMAIL);
   const staff = row.hrdo_role === "hrdo_staff" && row.hrdo_external === 0;
   return (
-    attendanceInstitutionalEmail(row.email) &&
+    (centralAdmin || attendanceInstitutionalEmail(row.email)) &&
     row.profile_complete === 1 &&
     row.must_change_password === 0 &&
     (!admin || !row.hrdo_must_change_password) &&
-    (row.is_super_admin === 1 ||
-      (row.account_role !== "admin" && (admin || (staff && row.hrdo_must_change_password === 0))))
+    (centralAdmin || admin || (staff && row.hrdo_must_change_password === 0))
   );
 }

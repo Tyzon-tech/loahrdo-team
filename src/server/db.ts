@@ -15,15 +15,22 @@ const globalForDb = globalThis as typeof globalThis & {
   __loaDbPoolPromise?: Promise<Pool>;
 };
 
+let cachedSlowQueryMs: number | undefined;
+
 function slowQueryThresholdMs() {
+  if (cachedSlowQueryMs !== undefined) return cachedSlowQueryMs;
   const raw = serverEnvOptional("DB_SLOW_QUERY_MS");
-  if (!raw) return 1000;
+  if (!raw) {
+    cachedSlowQueryMs = 1000;
+    return cachedSlowQueryMs;
+  }
 
   const threshold = Number(raw);
   if (!Number.isInteger(threshold) || threshold < 50 || threshold > 60_000) {
     throw new Error("DB_SLOW_QUERY_MS must be an integer between 50 and 60000.");
   }
-  return threshold;
+  cachedSlowQueryMs = threshold;
+  return cachedSlowQueryMs;
 }
 
 function logSlowQuery(sql: string, startedAt: number, thresholdMs: number) {
@@ -49,15 +56,15 @@ export async function getPool(): Promise<Pool> {
         password: serverEnv("DB_PASSWORD"),
         database: serverEnv("DB_NAME"),
         waitForConnections: true,
-        connectionLimit: boundedEnvInteger("DB_CONNECTION_LIMIT", 5, 1, 100),
+        connectionLimit: boundedEnvInteger("DB_CONNECTION_LIMIT", 15, 1, 100),
         maxIdle: boundedEnvInteger(
           "DB_MAX_IDLE",
-          boundedEnvInteger("DB_CONNECTION_LIMIT", 5, 1, 100),
+          boundedEnvInteger("DB_CONNECTION_LIMIT", 15, 1, 100),
           0,
           100,
         ),
         idleTimeout: boundedEnvInteger("DB_IDLE_TIMEOUT_MS", 30_000, 1_000, 300_000),
-        queueLimit: boundedEnvInteger("DB_QUEUE_LIMIT", 20, 0, 10_000),
+        queueLimit: boundedEnvInteger("DB_QUEUE_LIMIT", 60, 0, 10_000),
         charset: "utf8mb4",
         dateStrings: true,
         enableKeepAlive: true,

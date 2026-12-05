@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getCookie } from "@tanstack/react-start/server";
 import { all } from "@/server/db";
-import { requireTransportViewer } from "@/server/auth";
+import { login, requireTransportViewer } from "@/server/auth";
+import { attendanceLogin, attendanceViewer } from "@/server/attendance-auth";
 import { hrdoLogin, hrdoViewer, ensureHrdoGoogleAccount } from "@/server/hrdo/auth";
 import { permissionLogin, permissionViewer } from "@/server/permission/auth";
 import { listRequests } from "@/server/requests";
@@ -50,12 +51,35 @@ describe("admin module isolation", () => {
 
     it(`rejects ${isSuperAdmin ? "Super Admin" : "Admin"} module logins without a main session`, async () => {
       vi.mocked(getCookie).mockReturnValue(undefined);
-      vi.mocked(all).mockResolvedValue([{ role, is_super_admin: isSuperAdmin }] as never);
-      const credentials = { email: "admin@lyceumalabang.edu.ph", password: "valid-password" };
+      vi.mocked(all).mockResolvedValue([admin(role, isSuperAdmin)] as never);
+      const credentials = { email: "admin@loa.edu.ph", password: "valid-password" };
 
+      await expect(login({ ...credentials, portal: "vhtt" })).rejects.toThrow("main header login");
       await expect(hrdoLogin(credentials)).rejects.toThrow("main header login");
       await expect(permissionLogin(credentials)).rejects.toThrow("main header login");
+      await expect(attendanceLogin(credentials)).rejects.toThrow("main header login");
       await expect(ensureHrdoGoogleAccount(credentials.email)).rejects.toThrow("main header login");
+    });
+
+    it(`bridges ${isSuperAdmin ? "Super Admin" : "Admin"} main header session into Late & Absences`, async () => {
+      vi.mocked(getCookie).mockImplementation((name) =>
+        name === "loa_session" ? "a".repeat(43) : undefined,
+      );
+      vi.mocked(all).mockResolvedValue([
+        {
+          ...admin(role, isSuperAdmin),
+          email: isSuperAdmin ? "superadmin@lyceumalabang.edu.ph" : "admin@loa.edu.ph",
+          hrdo_id: null,
+          hrdo_role: null,
+          hrdo_external: null,
+          hrdo_must_change_password: null,
+        },
+      ] as never);
+
+      await expect(attendanceViewer()).resolves.toMatchObject({
+        role: isSuperAdmin ? "SUPER_ADMIN" : "HRDO_ADMIN",
+        accountRole: role,
+      });
     });
   }
 });
