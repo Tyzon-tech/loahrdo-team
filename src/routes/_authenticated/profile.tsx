@@ -4,7 +4,6 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PageHeader, Section, Field } from "@/components/app/PageHeader";
 import {
   PhoneDirectorySettings,
@@ -13,6 +12,7 @@ import {
 } from "@/components/app/SignatorySettings";
 import { HrdoProcessorSettings } from "@/components/app/HrdoProcessorSettings";
 import { PermissionSignatorySettings } from "@/components/app/PermissionSignatorySettings";
+import { RegisteredAccountsSettings } from "@/components/app/RegisteredAccountsSettings";
 import { SystemAccessSettings } from "@/components/app/SystemAccessSettings";
 import { ButtonLoading } from "@/components/app/LoadingPanel";
 import { ROLE_TITLES } from "@/lib/workflow";
@@ -20,11 +20,28 @@ import { updateProfileFn } from "@/server-functions";
 import { joinFullName, splitFullName } from "@/lib/name";
 import { SITE } from "@/lib/site";
 
+const PROFILE_TABS = [
+  "accounts",
+  "vehicle-trip-ticket",
+  "coe",
+  "permission-slip",
+  "system-access",
+] as const;
+
+type ProfileTab = (typeof PROFILE_TABS)[number];
+
 export const Route = createFileRoute("/_authenticated/profile")({
-  validateSearch: (search: Record<string, unknown>) => ({
-    portal: search["portal"] === "permission" ? ("permission" as const) : undefined,
-    ...(search["tab"] === "system-access" ? { tab: "system-access" as const } : {}),
-  }),
+  validateSearch: (search: Record<string, unknown>) => {
+    const rawTab = search["tab"];
+    const tab =
+      typeof rawTab === "string" && (PROFILE_TABS as readonly string[]).includes(rawTab)
+        ? (rawTab as ProfileTab)
+        : undefined;
+    return {
+      portal: search["portal"] === "permission" ? ("permission" as const) : undefined,
+      ...(tab ? { tab } : {}),
+    };
+  },
   head: () => ({
     meta: [
       { title: `Profile | ${SITE.name}` },
@@ -204,91 +221,74 @@ function Profile() {
     </div>
   );
 
+  const activeSection: "account" | ProfileTab =
+    canManageSystemAdmin && search.tab
+      ? search.tab === "system-access" && !viewer.isSuperAdmin
+        ? "account"
+        : search.tab
+      : "account";
+
+  const headers: Record<"account" | ProfileTab, { title: string; description: string }> = {
+    account: {
+      title: "My Profile",
+      description: "Your institutional account details and password.",
+    },
+    accounts: {
+      title: "Registered Accounts",
+      description:
+        "Browse employees by Non-Teaching, Basic Education, or College. Click any account to view details, unlock, or reset password.",
+    },
+    "vehicle-trip-ticket": {
+      title: "Transportation Settings",
+      description:
+        "Manage Vehicle Trip Ticket signatory accounts, approval assignments, and contact numbers.",
+    },
+    coe: {
+      title: "COE Processors",
+      description:
+        "Add COE processors, manage HRDO administrator access, and reset processor passwords.",
+    },
+    "permission-slip": {
+      title: "Permission Slip Approvers",
+      description:
+        "Manage Permission Slip approvers. Every active signatory may approve or reject; the first decision takes effect.",
+    },
+    "system-access": {
+      title: "System Access",
+      description:
+        "Assign Super Admin access or grant read-only access to the Permission Slip queue.",
+    },
+  };
+
+  const header = headers[activeSection];
+
   return (
-    <div className="mx-auto w-full max-w-6xl">
-      <PageHeader
-        title="Profile"
-        description={
-          viewer.isSuperAdmin
-            ? "Your account details, module settings, and system access."
-            : viewer.role === "admin"
-              ? "Your account details and module settings across LOA systems."
-              : "Your account details and password."
-        }
-      />
+    <div className="mx-auto w-full max-w-6xl space-y-4">
+      <PageHeader title={header.title} description={header.description} />
 
-      {canManageSystemAdmin ? (
-        <Tabs defaultValue={viewer.isSuperAdmin && search.tab ? search.tab : "account"}>
-          <TabsList className="mb-4 grid h-auto w-full grid-cols-2 gap-1 p-1 sm:flex sm:w-auto sm:flex-wrap">
-            <TabsTrigger value="account" className="h-11 whitespace-nowrap px-2 sm:h-9 sm:px-3">
-              My account
-            </TabsTrigger>
-            <TabsTrigger
-              value="vehicle-trip-ticket"
-              className="h-11 whitespace-nowrap px-2 sm:h-9 sm:px-3"
-            >
-              Transportation
-            </TabsTrigger>
-            <TabsTrigger value="coe" className="h-11 whitespace-nowrap px-2 sm:h-9 sm:px-3">
-              COE
-            </TabsTrigger>
-            <TabsTrigger
-              value="permission-slip"
-              className="h-11 whitespace-nowrap px-2 sm:h-9 sm:px-3"
-            >
-              Permission Slip
-            </TabsTrigger>
-            {viewer.isSuperAdmin && (
-              <TabsTrigger
-                value="system-access"
-                className="h-11 whitespace-nowrap px-2 sm:h-9 sm:px-3"
-              >
-                System access
-              </TabsTrigger>
-            )}
-          </TabsList>
+      {activeSection === "account" && accountContent}
 
-          <TabsContent value="account" className="mt-0">
-            {accountContent}
-          </TabsContent>
+      {activeSection === "accounts" && (
+        <RegisteredAccountsSettings
+          currentUserId={viewer.id}
+          isSuperAdmin={Boolean(viewer.isSuperAdmin)}
+        />
+      )}
 
-          <TabsContent value="vehicle-trip-ticket" className="mt-0 space-y-4">
-            <p className="text-sm text-muted-foreground">
-              Manage Vehicle Trip Ticket signatory accounts, approval assignments, and contact
-              numbers.
-            </p>
-            <SignatoryAccountsSettings />
-            <SignatoryAssignmentSettings />
-            <PhoneDirectorySettings />
-          </TabsContent>
+      {activeSection === "vehicle-trip-ticket" && (
+        <div className="space-y-4">
+          <SignatoryAccountsSettings />
+          <SignatoryAssignmentSettings />
+          <PhoneDirectorySettings />
+        </div>
+      )}
 
-          <TabsContent value="coe" className="mt-0 space-y-4">
-            <p className="text-sm text-muted-foreground">
-              Add COE processors, manage HRDO administrator access, and reset processor passwords.
-            </p>
-            <HrdoProcessorSettings canCreateAdmin canResetPasswords />
-          </TabsContent>
+      {activeSection === "coe" && <HrdoProcessorSettings canCreateAdmin canResetPasswords />}
 
-          <TabsContent value="permission-slip" className="mt-0 space-y-4">
-            <p className="text-sm text-muted-foreground">
-              Manage Permission Slip approvers. Every active signatory may approve or reject; the
-              first decision on a slip takes effect.
-            </p>
-            <PermissionSignatorySettings />
-          </TabsContent>
+      {activeSection === "permission-slip" && <PermissionSignatorySettings />}
 
-          {viewer.isSuperAdmin && (
-            <TabsContent value="system-access" className="mt-0 space-y-4">
-              <p className="text-sm text-muted-foreground">
-                Assign Super Admin access or grant read-only access to the Permission Slip queue.
-                Only assigned Permission Slip signatories can approve or reject requests.
-              </p>
-              <SystemAccessSettings currentUserId={viewer.id} />
-            </TabsContent>
-          )}
-        </Tabs>
-      ) : (
-        accountContent
+      {activeSection === "system-access" && viewer.isSuperAdmin && (
+        <SystemAccessSettings currentUserId={viewer.id} />
       )}
     </div>
   );

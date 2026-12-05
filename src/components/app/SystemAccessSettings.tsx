@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { LoadingPanel } from "@/components/app/LoadingPanel";
@@ -10,12 +11,14 @@ import { ROLE_TITLES } from "@/lib/workflow";
 import { listSystemAccessUsersFn, setSystemAccessAssignmentFn } from "@/server-functions";
 
 type AccessSystem = "super_admin" | "permission_slip_admin";
+const PAGE_SIZE = 25;
 
 export function SystemAccessSettings({ currentUserId }: { currentUserId: string }) {
   const queryClient = useQueryClient();
   const updateLock = useRef(false);
   const [isSaving, setIsSaving] = useState(false);
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
   const query = useQuery({
     queryKey: ["system-access-users"],
     queryFn: () => unwrap(listSystemAccessUsersFn()),
@@ -82,6 +85,9 @@ export function SystemAccessSettings({ currentUserId }: { currentUserId: string 
         (user) => user.name.toLowerCase().includes(term) || user.email.toLowerCase().includes(term),
       )
     : users;
+  const totalPages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pageItems = visible.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   return (
     <section className="space-y-3" aria-label="System access">
@@ -100,15 +106,18 @@ export function SystemAccessSettings({ currentUserId }: { currentUserId: string 
         <Input
           type="search"
           value={search}
-          onChange={(event) => setSearch(event.target.value)}
+          onChange={(event) => {
+            setSearch(event.target.value);
+            setPage(1);
+          }}
           placeholder="Search name or email"
           aria-label="Search accounts"
           className="h-11 sm:max-w-xs"
         />
       </div>
-      {visible.length ? (
+      {pageItems.length ? (
         <ul className="divide-y rounded-md border bg-background">
-          {visible.map((user) => {
+          {pageItems.map((user) => {
             const selfRoot = user.id === currentUserId && user.isSuperAdmin;
             const lastSuperAdmin = user.isSuperAdmin && superAdminCount <= 1;
             return (
@@ -172,6 +181,37 @@ export function SystemAccessSettings({ currentUserId }: { currentUserId: string 
             ? `No accounts match "${search.trim()}".`
             : "No institutional accounts are available to assign."}
         </p>
+      )}
+      {totalPages > 1 && (
+        <div className="flex items-center justify-between text-xs text-muted-foreground">
+          <span>
+            Showing {(safePage - 1) * PAGE_SIZE + 1}–
+            {Math.min(safePage * PAGE_SIZE, visible.length)} of {visible.length}
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              Previous
+            </Button>
+            <span className="tabular-nums">
+              Page {safePage} of {totalPages}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            >
+              Next
+            </Button>
+          </div>
+        </div>
       )}
     </section>
   );

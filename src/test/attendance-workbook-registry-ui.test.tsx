@@ -237,19 +237,22 @@ it("blocks editing while leased and does not count availability as synchronizati
   expect(screen.queryByText(/SHA-256|workbook-id|workstation name|PowerShell/i)).toBeNull();
 });
 
-it("requires one-time authorization and provides the portable installer", async () => {
+it("opens first-time setup with the single-file installer when clicking Open in Microsoft Excel", async () => {
   server.trackers.mockResolvedValue(tracker("unavailable"));
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
   renderWithQuery(<AttendanceTracker actorId="staff" />);
-  expect(await screen.findByRole("button", { name: "Open in Microsoft Excel" })).toBeDisabled();
-  expect(screen.getByRole("link", { name: "Download Excel Connector" })).toHaveAttribute(
+  const open = await screen.findByRole("button", { name: "Open in Microsoft Excel" });
+  await waitFor(() => expect(open).toBeEnabled());
+  fireEvent.click(open);
+  expect(await screen.findByRole("link", { name: "Download Excel Connector" })).toHaveAttribute(
     "href",
-    "/downloads/LOA-Excel-Connector.zip",
+    "/downloads/LOA-Excel-Connector-Setup.exe",
   );
   expect(screen.getByRole("button", { name: "Authorize this workstation" })).toBeEnabled();
   expect(server.webdavLaunch).not.toHaveBeenCalled();
 });
 
-it("pairs once then opens through the signed native connector instead of WebDAV", async () => {
+it("pairs once and automatically resumes opening through the signed native connector", async () => {
   server.trackers.mockResolvedValue(tracker("unavailable"));
   server.browser.mockImplementation(async ({ data }) => {
     switch (data.action) {
@@ -276,13 +279,10 @@ it("pairs once then opens through the signed native connector instead of WebDAV"
     uris.push(this.href);
   });
   renderWithQuery(<AttendanceTracker actorId="staff" />);
-  const pair = await screen.findByRole("button", { name: "Authorize this workstation" });
-  await waitFor(() => expect(pair).toBeEnabled());
-  fireEvent.click(pair);
-  expect(await screen.findByText("Workstation authorized")).toBeInTheDocument();
-  const open = screen.getByRole("button", { name: "Open in Microsoft Excel" });
-  expect(open).toBeEnabled();
+  const open = await screen.findByRole("button", { name: "Open in Microsoft Excel" });
+  await waitFor(() => expect(open).toBeEnabled());
   fireEvent.click(open);
+  expect(await screen.findByText("Workstation authorized")).toBeInTheDocument();
   await waitFor(() =>
     expect(server.browser).toHaveBeenCalledWith({
       data: {
@@ -295,21 +295,38 @@ it("pairs once then opens through the signed native connector instead of WebDAV"
   );
   expect(uris).toEqual(["loa-excel://pair?ticket=test", "loa-excel://session?ticket=test"]);
   expect(server.webdavLaunch).not.toHaveBeenCalled();
-  expect(await screen.findByText(/Launch request sent to LOA Excel Connector/)).toBeInTheDocument();
+  expect(await screen.findByText(/Opening in Microsoft Excel/)).toBeInTheDocument();
 });
 
-it("does not launch a revoked remembered workstation", async () => {
+it("does not launch a revoked remembered workstation and restarts authorization instead", async () => {
   window.localStorage.setItem("loa-attendance-workstation:server-id", "revoked");
   server.trackers.mockResolvedValue(tracker("available"));
-  server.browser.mockImplementation(async ({ data }) => ({
-    ok: true,
-    data: data.action === "server-identity" ? { serverId: "server-id" } : { deviceId: null },
-  }));
+  server.browser.mockImplementation(async ({ data }) => {
+    if (data.action === "server-identity") return { ok: true, data: { serverId: "server-id" } };
+    if (data.action === "pair") {
+      return {
+        ok: true,
+        data: { id: "ticket-id", serverId: "server-id", uri: "loa-excel://pair?ticket=reauth" },
+      };
+    }
+    return { ok: true, data: { deviceId: null } };
+  });
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
   renderWithQuery(<AttendanceTracker actorId="staff" />);
   await waitFor(() =>
     expect(server.browser).toHaveBeenCalledWith({
       data: { action: "device-status", id: "revoked" },
     }),
   );
-  expect(screen.getByRole("button", { name: "Open in Microsoft Excel" })).toBeDisabled();
+  const open = screen.getByRole("button", { name: "Open in Microsoft Excel" });
+  await waitFor(() => expect(open).toBeEnabled());
+  fireEvent.click(open);
+  await waitFor(() =>
+    expect(server.browser).toHaveBeenCalledWith({
+      data: { action: "pair", origin: window.location.origin },
+    }),
+  );
+  expect(server.browser).not.toHaveBeenCalledWith(
+    expect.objectContaining({ data: expect.objectContaining({ action: "launch" }) }),
+  );
 });

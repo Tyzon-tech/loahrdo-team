@@ -46,6 +46,7 @@ export function leaveRequiresPresident(role: Role) {
 export const createLeaveSchema = z
   .object({
     id: z.string().uuid(),
+    department: z.string().trim().min(2, "Enter your department or office.").max(190).optional(),
     code: z.enum(["V", "S", "B", "E", "M", "P", "SP", "SIL"]),
     reason: z.string().trim().min(3).max(2000),
     dates: z

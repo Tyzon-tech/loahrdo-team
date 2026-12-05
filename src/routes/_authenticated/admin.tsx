@@ -9,6 +9,7 @@ import {
   KeyRound,
   PhoneCall,
   RefreshCw,
+  Users,
 } from "lucide-react";
 import { PageHeader, Section } from "@/components/app/PageHeader";
 import { canAccessAdminPortal } from "@/lib/access";
@@ -206,6 +207,12 @@ function AdminDashboard() {
                     icon={<PhoneCall />}
                     label="LOA phone directory"
                   />
+                  <Shortcut
+                    to="/profile"
+                    search={{ portal: undefined, tab: "accounts" }}
+                    icon={<Users />}
+                    label="Registered accounts"
+                  />
                   {isSuperAdmin && (
                     <Shortcut
                       to="/profile"
@@ -399,7 +406,7 @@ function Shortcut({
   label,
 }: {
   to: "/trip-archive" | "/receipts" | "/admin/late-absences" | "/phone-directory" | "/profile";
-  search?: { portal: undefined; tab: "system-access" };
+  search?: { portal: undefined; tab: "system-access" | "accounts" };
   icon: ReactNode;
   label: string;
 }) {

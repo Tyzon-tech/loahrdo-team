@@ -367,8 +367,10 @@ export async function resetUserPassword(input: unknown) {
     throw new AppError("Administrators cannot reset their own password here.");
   }
 
-  const users = await all<AssistantAccountRow[]>(
-    "SELECT id, name, role, email FROM users WHERE id = ? AND role <> 'admin' LIMIT 1",
+  const users = await all<Array<AssistantAccountRow & { is_super_admin?: number }>>(
+    viewer.isSuperAdmin
+      ? "SELECT id, name, role, email, is_super_admin FROM users WHERE id = ? AND is_super_admin = 0 LIMIT 1"
+      : "SELECT id, name, role, email, is_super_admin FROM users WHERE id = ? AND role <> 'admin' AND is_super_admin = 0 LIMIT 1",
     [userId],
   );
   const user = users[0];
@@ -384,15 +386,13 @@ export async function resetUserPassword(input: unknown) {
       [passwordHash, userId],
       conn,
     );
-    if (user.role === "requisitioner") {
-      await run(
-        `UPDATE hrdo_users
-         SET password_hash = ?, must_change_password = 1, failed_attempts = 0, locked_until = NULL
-         WHERE email = ? AND role = 'employee'`,
-        [passwordHash, user.email],
-        conn,
-      );
-    }
+    await run(
+      `UPDATE hrdo_users
+       SET password_hash = ?, must_change_password = 1, failed_attempts = 0, locked_until = NULL
+       WHERE email = ? AND role = 'employee' AND is_external = 0`,
+      [passwordHash, user.email],
+      conn,
+    );
     await revokeAccountSessions(user.email, conn);
   });
 

@@ -12,12 +12,14 @@ import {
   FilePlus2,
   FileText,
   Images,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   MoreHorizontal,
   PhoneCall,
   ShieldCheck,
   UserRound,
+  Users,
 } from "lucide-react";
 import type { Role, Viewer } from "@/lib/types";
 import { ROLE_TITLES } from "@/lib/workflow";
@@ -35,6 +37,8 @@ import { LoadingScreen } from "@/components/app/LoadingPanel";
 import { cn } from "@/lib/utils";
 import { listNotificationsFn, logoutFn } from "@/server-functions";
 import { unwrap } from "@/lib/api";
+type ProfileTab = "accounts" | "vehicle-trip-ticket" | "coe" | "permission-slip" | "system-access";
+
 type NavItem = {
   to: string;
   label: string;
@@ -42,6 +46,7 @@ type NavItem = {
   icon: typeof Bell;
   exact?: boolean;
   section?: string;
+  tab?: ProfileTab;
 };
 const ITEMS = {
   adminHome: {
@@ -124,11 +129,58 @@ const ITEMS = {
     icon: PhoneCall,
   },
   profile: { to: "/profile", label: "Profile", mobileLabel: "Profile", icon: UserRound },
-  profileSettings: {
+  myProfile: {
     to: "/profile",
-    label: "Profile & Settings",
+    label: "My Profile",
     mobileLabel: "Profile",
     icon: UserRound,
+    exact: true,
+    section: "Profile & Settings",
+  },
+  registeredAccounts: {
+    to: "/profile",
+    tab: "accounts",
+    label: "Registered Accounts",
+    mobileLabel: "Accounts",
+    icon: Users,
+    exact: true,
+    section: "Profile & Settings",
+  },
+  transportSettings: {
+    to: "/profile",
+    tab: "vehicle-trip-ticket",
+    label: "Transportation Settings",
+    mobileLabel: "Transport",
+    icon: Car,
+    exact: true,
+    section: "Profile & Settings",
+  },
+  coeSettings: {
+    to: "/profile",
+    tab: "coe",
+    label: "COE Processors",
+    mobileLabel: "COE Staff",
+    icon: FileText,
+    exact: true,
+    section: "Profile & Settings",
+  },
+  permissionSettings: {
+    to: "/profile",
+    tab: "permission-slip",
+    label: "Permission Approvers",
+    mobileLabel: "Approvers",
+    icon: ShieldCheck,
+    exact: true,
+    section: "Profile & Settings",
+  },
+  systemAccess: {
+    to: "/profile",
+    tab: "system-access",
+    label: "System Access",
+    mobileLabel: "Access",
+    icon: KeyRound,
+    exact: true,
+    section: "Profile & Settings",
   },
   tripArchive: {
     to: "/trip-archive",
@@ -137,6 +189,18 @@ const ITEMS = {
     icon: BarChart3,
   },
 } satisfies Record<string, NavItem>;
+const ADMIN_NAV_BASE: NavItem[] = [
+  ITEMS.adminHome,
+  ITEMS.tripArchive,
+  ITEMS.receipts,
+  { ...ITEMS.attendanceAdmin, section: "Portal" },
+  { ...ITEMS.phoneDirectory, section: "Portal" },
+  ITEMS.myProfile,
+  ITEMS.registeredAccounts,
+  ITEMS.transportSettings,
+  ITEMS.coeSettings,
+  ITEMS.permissionSettings,
+];
 const NAV: Record<Role, NavItem[]> = {
   requisitioner: [ITEMS.newReq, ITEMS.myReq, ITEMS.notif, ITEMS.phoneDirectory, ITEMS.profile],
   department_head: [ITEMS.dash, ITEMS.notif, ITEMS.phoneDirectory, ITEMS.profile],
@@ -161,20 +225,16 @@ const NAV: Record<Role, NavItem[]> = {
   assistant: [ITEMS.dash, ITEMS.req, ITEMS.notif, ITEMS.phoneDirectory, ITEMS.profile],
   guard: [ITEMS.dash, ITEMS.req, ITEMS.notif, ITEMS.phoneDirectory, ITEMS.profile],
   driver: [ITEMS.dash, ITEMS.req, ITEMS.notif, ITEMS.phoneDirectory, ITEMS.profile],
-  admin: [
-    ITEMS.adminHome,
-    ITEMS.tripArchive,
-    ITEMS.receipts,
-    { ...ITEMS.attendanceAdmin, section: "Portal" },
-    { ...ITEMS.phoneDirectory, section: "Account" },
-    { ...ITEMS.profileSettings, section: "Account" },
-  ],
+  admin: ADMIN_NAV_BASE,
 };
 
-function permissionNavSearch(permissionPortal: boolean, item: NavItem) {
+function navSearchFor(permissionPortal: boolean, item: NavItem) {
+  if (item.to === "/profile") {
+    if (permissionPortal) return { portal: "permission" as const };
+    return item.tab ? { portal: undefined, tab: item.tab } : { portal: undefined };
+  }
   if (!permissionPortal) return undefined;
   if (item.to === "/permission-slips") return { view: undefined };
-  if (item.to === "/profile") return { portal: "permission" as const };
   return undefined;
 }
 
@@ -183,7 +243,7 @@ function navItemsFor(user: Viewer, permissionPortal: boolean): NavItem[] {
     return [ITEMS.permission, ITEMS.profile];
   }
   if (user.isSuperAdmin) {
-    return NAV.admin;
+    return [...ADMIN_NAV_BASE, ITEMS.systemAccess];
   }
   return NAV[user.role] ?? [ITEMS.dash, ITEMS.profile];
 }
@@ -199,7 +259,9 @@ function SideNav({
   permissionPortal: boolean;
   onNavigate?: () => void;
 }) {
-  const location = useRouterState({ select: (r) => r.location.pathname });
+  const { pathname: location, searchStr } = useRouterState({
+    select: (r) => ({ pathname: r.location.pathname, searchStr: r.location.searchStr }),
+  });
   const items = navItemsFor(user, permissionPortal);
   const centralAdmin = canAccessAdminPortal(user.role, user.isSuperAdmin);
   return (
@@ -218,10 +280,10 @@ function SideNav({
               : "Vehicle Reservation & Trip Ticket"}
         </p>
       </div>
-      <ul className="flex-1 py-2">
+      <ul className="flex-1 overflow-y-auto py-2">
         {items.map((item, index) => {
-          const active = isNavItemActive(item, location);
-          const search = permissionNavSearch(permissionPortal, item);
+          const active = isNavItemActive(item, location, searchStr);
+          const search = navSearchFor(permissionPortal, item);
           return (
             <Fragment key={item.to + item.label}>
               {item.section && item.section !== items[index - 1]?.section && (
@@ -270,7 +332,12 @@ function SideNav({
   );
 }
 
-function isNavItemActive(item: NavItem, path: string) {
+function isNavItemActive(item: NavItem, path: string, searchStr = "") {
+  if (item.to === "/profile") {
+    if (path !== "/profile" && path !== "/profile/") return false;
+    const currentTab = new URLSearchParams(searchStr).get("tab") ?? undefined;
+    return currentTab === item.tab;
+  }
   if (item.to === "/permission-slips") {
     return path === "/permission-slips" || path.startsWith("/permission-slips/");
   }
@@ -290,16 +357,16 @@ function MobileNav({
   unread: number;
   permissionPortal: boolean;
 }) {
-  const location = useRouterState({ select: (r) => r.location.pathname });
-  const items = navItemsFor(user, permissionPortal).filter(
-    (item) => item.to !== "/profile" || item.label === "Profile",
-  );
+  const { pathname: location, searchStr } = useRouterState({
+    select: (r) => ({ pathname: r.location.pathname, searchStr: r.location.searchStr }),
+  });
+  const items = navItemsFor(user, permissionPortal);
   const primaryItems = items.length > 4 ? items.slice(0, 3) : items;
   const overflowItems = items.filter(
     (item) =>
       !primaryItems.some((primary) => primary.to === item.to && primary.label === item.label),
   );
-  const moreActive = overflowItems.some((item) => isNavItemActive(item, location));
+  const moreActive = overflowItems.some((item) => isNavItemActive(item, location, searchStr));
 
   return (
     <nav
@@ -309,8 +376,8 @@ function MobileNav({
     >
       <ul className="mx-auto grid w-full max-w-lg grid-flow-col auto-cols-fr gap-1">
         {primaryItems.map((item) => {
-          const active = isNavItemActive(item, location);
-          const search = permissionNavSearch(permissionPortal, item);
+          const active = isNavItemActive(item, location, searchStr);
+          const search = navSearchFor(permissionPortal, item);
           return (
             <li key={item.to + item.label} className="min-w-0">
               <Link
@@ -359,13 +426,15 @@ function MobileNav({
               </DropdownMenuTrigger>
               <DropdownMenuContent side="top" align="end" className="mb-1 w-56">
                 {overflowItems.map((item) => {
-                  const search = permissionNavSearch(permissionPortal, item);
+                  const search = navSearchFor(permissionPortal, item);
                   return (
                     <DropdownMenuItem key={item.to + item.label} asChild className="min-h-11">
                       <Link
                         to={item.to}
                         {...(search ? { search } : {})}
-                        aria-current={isNavItemActive(item, location) ? "page" : undefined}
+                        aria-current={
+                          isNavItemActive(item, location, searchStr) ? "page" : undefined
+                        }
                       >
                         <item.icon className="h-4 w-4" aria-hidden />
                         {item.label}

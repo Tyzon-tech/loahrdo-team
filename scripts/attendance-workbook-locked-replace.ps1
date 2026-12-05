@@ -12,7 +12,17 @@ if ([IntPtr]::Size -ne 8) { throw 'Exclusive replacement requires 64-bit Windows
 if (([IO.Path]::GetFullPath($Incoming)) -eq ([IO.Path]::GetFullPath($Target))) { throw 'Incoming and target must differ.' }
 if ([IO.Path]::GetPathRoot($Incoming) -ne [IO.Path]::GetPathRoot($Target)) { throw 'Incoming workbook must be on the target volume.' }
 if ((Get-FileHash -LiteralPath $Recovery -Algorithm SHA256).Hash -ne $ExpectedSha256) { throw 'Recovery copy does not match the original.' }
-if (Get-Process EXCEL -ErrorAction SilentlyContinue) { throw 'Excel is running; close it before a remote update.' }
+$fullTarget = [IO.Path]::GetFullPath($Target)
+try {
+  $excelApp = [Runtime.InteropServices.Marshal]::GetActiveObject('Excel.Application')
+  foreach ($openBook in $excelApp.Workbooks) {
+    if ([IO.Path]::GetFullPath($openBook.FullName) -ieq $fullTarget) {
+      throw 'Workbook is open or cannot be locked: close this workbook in Excel before updating.'
+    }
+  }
+} catch [System.Runtime.InteropServices.COMException] {
+  # No active Excel automation instance; Win32 exclusive lock below still guards the file.
+}
 
 Add-Type -TypeDefinition @'
 using System;

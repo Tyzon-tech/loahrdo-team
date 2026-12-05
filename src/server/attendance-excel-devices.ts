@@ -24,6 +24,7 @@ import {
   signAttendanceExcelTicket,
 } from "./attendance-excel-identity";
 
+const CONNECTOR_VERSION = "2.1.0";
 const uuid = z.string().uuid();
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const newSecret = () => randomBytes(32).toString("base64url");
@@ -118,7 +119,12 @@ const deviceRequest = z.discriminatedUnion("action", [
     })
     .strict(),
   z.object({ action: z.literal("launch"), ticket: secret, origin }).strict(),
-  z.object({ action: z.literal("health") }).strict(),
+  z
+    .object({
+      action: z.literal("health"),
+      connectorVersion: z.string().trim().min(1).max(32).optional(),
+    })
+    .strict(),
   z.object({ action: z.literal("revoke") }).strict(),
   z.object({ action: z.literal("renew"), credential: secret }).strict(),
 ]);
@@ -174,7 +180,11 @@ export async function attendanceExcelDevice(input: unknown, bearer: string | nul
       return { id: device.id };
     }
     if (data.action === "health" && device)
-      return { id: device.id, renewalDue: Boolean(device.renewal_due) };
+      return {
+        id: device.id,
+        renewalDue: Boolean(device.renewal_due),
+        latestConnectorVersion: CONNECTOR_VERSION,
+      };
     if (data.action === "renew" && device) {
       const nextHash = hash(data.credential);
       if (device.credential_hash !== nextHash) {

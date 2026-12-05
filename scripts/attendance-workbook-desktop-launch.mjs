@@ -207,6 +207,7 @@ export async function ensureLocalWorkbook({
   remote,
   baseVersion,
   baseSha256,
+  isWorkbookOpen = () => workbookIsOpen(filePath),
 }) {
   let localBytes = null;
   try {
@@ -254,9 +255,9 @@ export async function ensureLocalWorkbook({
         "The local workbook differs from the last synchronized version. Keep it for recovery and resolve the conflict before opening it from the website.",
       );
     }
-    if (await excelIsRunning()) {
+    if (await isWorkbookOpen()) {
       throw new Error(
-        "Excel is open. Close it before the latest registered workbook is installed.",
+        "This workbook is already open in Excel. Close it before the latest registered workbook is installed.",
       );
     }
     const updated = await pullDesktopVersion({
@@ -266,6 +267,7 @@ export async function ensureLocalWorkbook({
       stateRoot,
       state,
       remote,
+      isExcelRunning: isWorkbookOpen,
     });
     if (!updated) throw new Error("Excel opened during the update. Close it and try again.");
     await atomicJson(statePath, updated);
@@ -296,8 +298,8 @@ async function resumeLocalEdits({ endpoint, token, filePath, statePath, stateRoo
       return remote;
     const bytes = await readFile(filePath);
     if (hash(bytes) === state.lastSyncedSha256) return remote;
-    if (await excelIsRunning())
-      throw new Error("Close Excel before recovering saved local changes.");
+    if (await workbookIsOpen(filePath))
+      throw new Error("Close this workbook in Excel before recovering saved local changes.");
     await fingerprintWorkbook(bytes);
     pending = await queuePendingWorkbook(stateRoot, state, bytes);
   }
@@ -305,20 +307,93 @@ async function resumeLocalEdits({ endpoint, token, filePath, statePath, stateRoo
   return requestJson(endpoint, token);
 }
 
-async function openWorkbook(filePath) {
+export async function resolveManilaYearMonth(appUrl) {
+  let reference = new Date();
+  try {
+    const response = await fetch(new URL("/api/attendance/excel-device", appUrl), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "server-identity" }),
+      signal: AbortSignal.timeout(5_000),
+      cache: "no-store",
+      redirect: "error",
+    });
+    const serverDate = response.headers.get("date");
+    if (serverDate) {
+      const parsed = new Date(serverDate);
+      if (!Number.isNaN(parsed.getTime())) reference = parsed;
+    }
+  } catch {
+    /* Fall back to local clock converted to Asia/Manila if header is unavailable. */
+  }
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Manila",
+    year: "numeric",
+    month: "numeric",
+  }).formatToParts(reference);
+  const year = Number(parts.find((part) => part.type === "year")?.value);
+  const month = Number(parts.find((part) => part.type === "month")?.value);
+  return Number.isInteger(year) && Number.isInteger(month) ? { year, month } : null;
+}
+
+async function openWorkbook(filePath, focusDate = null) {
   const script = `
 $path = [IO.Path]::GetFullPath($env:LOA_LAUNCH_FILE)
+$baseName = [IO.Path]::GetFileName($path)
+$sameNameOtherPath = $false
 Unblock-File -LiteralPath $path -ErrorAction SilentlyContinue
+
+function Focus-CurrentMonth($excelApp, $book, [bool]$FreshOpen = $false) {
+  try {
+    if (-not $FreshOpen -and -not [bool]$book.Saved) { return }
+    $ws = $book.Worksheets.Item('STAFF')
+    $startMonth = [int]$ws.Range('A1').Value2
+    $startYear = [int]$ws.Range('A2').Value2
+    $currentSlot = [int]$ws.Range('A3').Value2
+    if ($startMonth -lt 1 -or $startMonth -gt 12 -or $startYear -lt 2000 -or $startYear -gt 2100) { return }
+    $refYear = if ($env:LOA_FOCUS_YEAR -match '^\\d{4}$') { [int]$env:LOA_FOCUS_YEAR } else { (Get-Date).Year }
+    $refMonth = if ($env:LOA_FOCUS_MONTH -match '^\\d{1,2}$') { [int]$env:LOA_FOCUS_MONTH } else { (Get-Date).Month }
+    $targetSlot = (($refYear - $startYear) * 12) + ($refMonth - $startMonth) + 1
+    if ($targetSlot -lt 1 -or $targetSlot -gt 12 -or $currentSlot -eq $targetSlot) { return }
+    $steps = 0
+    while ([int]$ws.Range('A3').Value2 -ne $targetSlot -and $steps -lt 12) {
+      $slot = [int]$ws.Range('A3').Value2
+      $macro = if ($slot -lt $targetSlot) { 'NextMonth' } else { 'PreviousMonth' }
+      $excelApp.Run("'$($book.Name)'!$macro") | Out-Null
+      $steps++
+    }
+    if ($FreshOpen) { $book.Saved = $true }
+  } catch {}
+}
+
 try {
   $excel = [Runtime.InteropServices.Marshal]::GetActiveObject('Excel.Application')
   foreach ($book in $excel.Workbooks) {
-    if ([IO.Path]::GetFullPath($book.FullName) -ieq $path) {
+    $openFull = [IO.Path]::GetFullPath($book.FullName)
+    if ($openFull -ieq $path) {
+      Focus-CurrentMonth $excel $book $false
       $book.Activate()
       $excel.Visible = $true
       exit 0
     }
+    if ([IO.Path]::GetFileName($openFull) -ieq $baseName) {
+      $sameNameOtherPath = $true
+    }
   }
 } catch {}
+
+if ($sameNameOtherPath) {
+  try {
+    $isolated = New-Object -ComObject Excel.Application
+    $isolated.Visible = $true
+    $isolated.UserControl = $true
+    $book = $isolated.Workbooks.Open($path, 0, $false)
+    Focus-CurrentMonth $isolated $book $true
+    $book.Activate()
+    exit 0
+  } catch {}
+}
+
 $excelExe = $null
 foreach ($regPath in @(
   'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\excel.exe',
@@ -330,21 +405,38 @@ foreach ($regPath in @(
     if ($val -and (Test-Path -LiteralPath $val -PathType Leaf)) { $excelExe = $val; break }
   } catch {}
 }
+$excelArgs = if ($sameNameOtherPath) { '/x "{0}"' -f $path } else { '"{0}"' -f $path }
 if ($excelExe) {
-  Start-Process -FilePath $excelExe -ArgumentList ('"{0}"' -f $path) -ErrorAction Stop
-  exit 0
+  Start-Process -FilePath $excelExe -ArgumentList $excelArgs -ErrorAction Stop
+} else {
+  try {
+    Start-Process -FilePath 'excel.exe' -ArgumentList $excelArgs -ErrorAction Stop
+  } catch {
+    Start-Process -FilePath $path -ErrorAction Stop
+  }
 }
-try {
-  Start-Process -FilePath 'excel.exe' -ArgumentList ('"{0}"' -f $path) -ErrorAction Stop
-  exit 0
-} catch {}
-Start-Process -FilePath $path -ErrorAction Stop
+for ($attempt = 0; $attempt -lt 20; $attempt++) {
+  Start-Sleep -Milliseconds 300
+  try {
+    $excel = [Runtime.InteropServices.Marshal]::GetActiveObject('Excel.Application')
+    foreach ($book in $excel.Workbooks) {
+      if ([IO.Path]::GetFullPath($book.FullName) -ieq $path) {
+        Focus-CurrentMonth $excel $book $true
+        exit 0
+      }
+    }
+  } catch {}
+}
 `;
   const env = workbookEnvironment(filePath);
+  if (focusDate) {
+    env.LOA_FOCUS_YEAR = String(focusDate.year);
+    env.LOA_FOCUS_MONTH = String(focusDate.month);
+  }
   await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
     env,
     windowsHide: true,
-    timeout: 15_000,
+    timeout: 20_000,
   });
 }
 
@@ -464,6 +556,12 @@ async function keeperMain(options) {
     } else {
       closedChecks += 1;
       if (closedChecks >= 3) {
+        // Wait for any queued save to finish uploading before releasing the lease and stopping watcher.
+        const pendingFile = path.join(path.dirname(filePath), "pending-upload.json");
+        const drainDeadline = Date.now() + 90_000;
+        while (watcher && (await exists(pendingFile)) && Date.now() < drainDeadline) {
+          await sleep(2_000);
+        }
         await release();
         return;
       }
@@ -636,7 +734,8 @@ async function main() {
       });
       await prepare(latest);
     }
-    await openWorkbook(resolvedFile);
+    const focusDate = await resolveManilaYearMonth(appUrl);
+    await openWorkbook(resolvedFile, focusDate);
   } catch (error) {
     await requestJson(leaseEndpoint, token, {
       method: "POST",

@@ -469,6 +469,22 @@ export const listSystemAccessUsersFn = createServerFn({ method: "GET" }).handler
   runSafely(async () => (await import("./server/system-access")).listSystemAccessUsers()),
 );
 
+export const listRegisteredAccountsFn = createServerFn({ method: "GET" }).handler(async () =>
+  runSafely(async () => (await import("./server/system-access")).listRegisteredAccounts()),
+);
+
+export const createRegisteredAccountFn = createServerFn({ method: "POST" })
+  .validator((input: unknown) => input)
+  .handler(async ({ data }) =>
+    runSafely(async () => (await import("./server/system-access")).createRegisteredAccount(data)),
+  );
+
+export const unlockUserAccountFn = createServerFn({ method: "POST" })
+  .validator((input: unknown) => input)
+  .handler(async ({ data }) =>
+    runSafely(async () => (await import("./server/system-access")).unlockUserAccount(data)),
+  );
+
 export const listSuperAdminOverviewFn = createServerFn({ method: "GET" }).handler(async () =>
   runSafely(async () => (await import("./server/system-access")).listSuperAdminOverview()),
 );

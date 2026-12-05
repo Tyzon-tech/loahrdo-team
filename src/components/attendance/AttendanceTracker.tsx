@@ -1,8 +1,15 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ExternalLink, FileSpreadsheet } from "lucide-react";
+import { Download, ExternalLink, FileSpreadsheet } from "lucide-react";
 import { EmptyState } from "@/components/app/PageHeader";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { ATTENDANCE_REFRESH_MS, DEPARTMENT_LABELS } from "@/lib/attendance";
 import { ApiError, unwrap } from "@/lib/api";
 import { attendanceExcelBrowserFn, listAttendanceTrackersFn } from "@/server-functions";
@@ -26,6 +33,9 @@ export function AttendanceTracker({ actorId }: { actorId: string }) {
   const [feedback, setFeedback] = useState<{ message: string; error?: boolean }>();
   const [remembered, setRemembered] = useState<{ serverId: string; deviceId: string | null }>();
   const [pairing, setPairing] = useState<{ id: string; until: number }>();
+  const [pendingWorkbookId, setPendingWorkbookId] = useState<string | null>(null);
+  const [setupOpen, setSetupOpen] = useState(false);
+  const autoResumedRef = useRef<string | null>(null);
   const identity = useQuery({
     queryKey: ["attendance-excel-server-identity", actorId],
     queryFn: () => unwrap(attendanceExcelBrowserFn({ data: { action: "server-identity" } })),
@@ -71,7 +81,7 @@ export function AttendanceTracker({ actorId }: { actorId: string }) {
     enabled: Boolean(deviceId),
     refetchInterval: 30_000,
   });
-  const recognizedDevice = device.data?.deviceId;
+  const recognizedDevice = device.data?.deviceId ?? pairedId ?? null;
   const trackers = useQuery({
     queryKey: ["attendance-trackers", actorId],
     queryFn: () => unwrap(listAttendanceTrackersFn()),
@@ -83,7 +93,38 @@ export function AttendanceTracker({ actorId }: { actorId: string }) {
   const cycleId =
     cycles.find((cycle) => cycle.cycleId === selectedCycle)?.cycleId ?? cycles[0]?.cycleId;
 
-  async function pairWorkstation() {
+  async function launchAuthorizedWorkbook(workbookId: string, activeDeviceId: string) {
+    setOpeningId(workbookId);
+    setFeedback(undefined);
+    try {
+      const origin = window.location.origin;
+      const { uri } = await unwrap(
+        attendanceExcelBrowserFn({
+          data: { action: "launch", workbookId, origin, deviceId: activeDeviceId },
+        }),
+      );
+      if (!uri) throw new Error();
+      openExcelProtocol(uri);
+      setFeedback({
+        message:
+          "Opening in Microsoft Excel. Save normally in Excel to synchronize automatically across all computers.",
+      });
+    } catch (error) {
+      setFeedback({
+        message:
+          error instanceof Error
+            ? error.message
+            : "Could not open Microsoft Excel. Make sure Microsoft Excel Desktop is installed on this computer.",
+        error: true,
+      });
+    } finally {
+      setOpeningId(null);
+    }
+  }
+
+  async function startBootstrapAuthorization(targetWorkbookId?: string) {
+    if (targetWorkbookId) setPendingWorkbookId(targetWorkbookId);
+    setSetupOpen(true);
     setOpeningId("pair");
     try {
       if (!serverId) throw new Error("The attendance server identity is unavailable.");
@@ -95,14 +136,10 @@ export function AttendanceTracker({ actorId }: { actorId: string }) {
       if (!ticket.id || !ticket.uri || ticket.serverId !== serverId) throw new Error();
       setPairing({ id: ticket.id, until: Date.now() + 180_000 });
       openExcelProtocol(ticket.uri);
-      setFeedback({
-        message:
-          "Allow LOA Excel Connector to open, then wait for Workstation authorized. If nothing opens, install the connector below and try again.",
-      });
     } catch {
       setFeedback({
         error: true,
-        message: "Workstation authorization could not start. Try again or contact IT.",
+        message: "Workstation authorization could not start. Refresh the page and try again.",
       });
     } finally {
       setOpeningId(null);
@@ -110,34 +147,25 @@ export function AttendanceTracker({ actorId }: { actorId: string }) {
   }
 
   async function openInExcel(workbookId: string) {
-    setOpeningId(workbookId);
-    setFeedback(undefined);
-    try {
-      if (!recognizedDevice) throw new Error("Authorize this workstation first.");
-      const origin = window.location.origin;
-      const { uri } = await unwrap(
-        attendanceExcelBrowserFn({
-          data: { action: "launch", workbookId, origin, deviceId: recognizedDevice },
-        }),
-      );
-      if (!uri) throw new Error();
-      openExcelProtocol(uri);
-      setFeedback({
-        message:
-          "Launch request sent to LOA Excel Connector. Save in Excel to synchronize automatically; keep this PC online until the upload completes.",
-      });
-    } catch (error) {
-      setFeedback({
-        message:
-          error instanceof Error
-            ? error.message
-            : "Could not open Microsoft Excel. Make sure Microsoft Excel is installed on this PC.",
-        error: true,
-      });
-    } finally {
-      setOpeningId(null);
+    if (!recognizedDevice) {
+      await startBootstrapAuthorization(workbookId);
+      return;
     }
+    await launchAuthorizedWorkbook(workbookId, recognizedDevice);
   }
+
+  // Automatically resume the originally clicked workbook as soon as first-time authorization completes.
+  useEffect(() => {
+    if (!recognizedDevice || !pendingWorkbookId) return;
+    const resumeKey = `${recognizedDevice}:${pendingWorkbookId}`;
+    if (autoResumedRef.current === resumeKey) return;
+    autoResumedRef.current = resumeKey;
+    const targetId = pendingWorkbookId;
+    setPendingWorkbookId(null);
+    setSetupOpen(false);
+    setPairing(undefined);
+    void launchAuthorizedWorkbook(targetId, recognizedDevice);
+  }, [recognizedDevice, pendingWorkbookId]);
 
   return (
     <div className="mx-auto w-full max-w-6xl space-y-5">
@@ -153,46 +181,30 @@ export function AttendanceTracker({ actorId }: { actorId: string }) {
       {recognizedDevice ? (
         <p role="status" className="text-sm text-muted-foreground">
           Workstation authorized
-          {device.data?.online ? "" : " · connector offline; opening Excel will reconnect"}
+          {device.data?.online === false
+            ? " · connector reconnecting automatically when you open Excel"
+            : ""}
         </p>
       ) : (
-        <section
-          aria-label="Excel connector setup"
-          className="space-y-3 rounded-lg border bg-card p-4"
-        >
-          <h2 className="font-semibold">One-time setup on this HR computer</h2>
-          <p className="text-sm text-muted-foreground">
-            Windows and desktop Microsoft Excel are required. Download and extract the installer,
-            then double-click Install LOA Excel Connector. After installation, authorize this
-            workstation below. The connector starts automatically at sign-in. Employees do not need
-            it.
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-4 py-3 text-sm">
+          <p className="text-muted-foreground">
+            First time on this computer? Click any workbook&apos;s{" "}
+            <span className="font-medium text-foreground">Open in Microsoft Excel</span> button to
+            run quick 1-minute setup.
           </p>
-          <div className="flex flex-wrap gap-3">
-            <a
-              className="inline-flex min-h-11 items-center rounded-md border px-4 text-sm font-medium"
-              href="/downloads/LOA-Excel-Connector.zip"
-              download
-            >
-              Download Excel Connector
-            </a>
-            <Button
-              className="min-h-11"
-              disabled={openingId !== null || !serverId}
-              onClick={() => void pairWorkstation()}
-            >
-              Authorize this workstation
-            </Button>
-          </div>
-          {identity.isError && (
-            <p role="alert" className="text-sm text-destructive">
-              Could not verify the attendance server. Refresh the page and try again.
-            </p>
-          )}
-          <p className="text-xs text-muted-foreground">
-            Allow the browser to open LOA Excel Connector when prompted. Your organization’s Windows
-            and Office security policies still apply.
-          </p>
-        </section>
+          <button
+            type="button"
+            className="text-xs font-medium text-primary hover:underline"
+            onClick={() => void startBootstrapAuthorization()}
+          >
+            Setup &amp; authorize now
+          </button>
+        </div>
+      )}
+      {identity.isError && (
+        <p role="alert" className="text-sm text-destructive">
+          Could not verify the attendance server. Refresh the page and try again.
+        </p>
       )}
 
       {trackers.isPending ? (
@@ -269,7 +281,7 @@ export function AttendanceTracker({ actorId }: { actorId: string }) {
                       </h2>
                       {workbook && (
                         <span className="text-xs font-medium text-muted-foreground">
-                          {inUse ? "In use" : recognizedDevice ? "Ready" : "Setup required"}
+                          {inUse ? "In use" : "Ready"}
                         </span>
                       )}
                     </div>
@@ -296,7 +308,7 @@ export function AttendanceTracker({ actorId }: { actorId: string }) {
                   {workbook && (
                     <Button
                       className="min-h-10 w-full"
-                      disabled={busy || inUse || !recognizedDevice}
+                      disabled={busy || inUse || !serverId}
                       onClick={() => void openInExcel(workbook.workbookId)}
                     >
                       <ExternalLink className="mr-1.5 h-4 w-4" aria-hidden />
@@ -311,6 +323,68 @@ export function AttendanceTracker({ actorId }: { actorId: string }) {
           </div>
         </>
       )}
+
+      <Dialog
+        open={setupOpen && !recognizedDevice}
+        onOpenChange={(open) => {
+          setSetupOpen(open);
+          if (!open) setPendingWorkbookId(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>One-time setup for Microsoft Excel</DialogTitle>
+            <DialogDescription>
+              Requires Windows and Microsoft Excel Desktop. Your selected workbook will open
+              automatically as soon as this computer is authorized.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 text-sm">
+            <div className="rounded-md border bg-muted/40 p-3.5 space-y-2">
+              <p className="font-medium text-foreground">
+                1. First time on this laptop or office PC?
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Download and run the single-file installer, then click <strong>Install</strong>. No
+                ZIP extraction or admin password needed.
+              </p>
+              <a
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+                href="/downloads/LOA-Excel-Connector-Setup.exe"
+                download
+              >
+                <Download className="h-4 w-4" aria-hidden />
+                Download Excel Connector
+              </a>
+            </div>
+            <div className="rounded-md border p-3.5 space-y-2">
+              <p className="font-medium text-foreground">
+                2. Authorize &amp; open Excel automatically
+              </p>
+              <p className="text-xs text-muted-foreground">
+                If your browser already asked to open <strong>LOA Excel Connector</strong>, click{" "}
+                <strong>Open</strong>. Otherwise, once installation finishes, click below:
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-10"
+                  disabled={openingId !== null || !serverId}
+                  onClick={() => void startBootstrapAuthorization(pendingWorkbookId ?? undefined)}
+                >
+                  Authorize this workstation
+                </Button>
+                {pairing && (
+                  <span role="status" className="text-xs text-muted-foreground">
+                    Waiting for authorization…
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

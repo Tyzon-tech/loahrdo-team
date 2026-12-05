@@ -382,6 +382,7 @@ export async function createLeave(input: unknown) {
       throw new AppError(
         "A selected date already has a leave request or attendance entry. Contact HR to resolve it.",
       );
+    const submittedDepartment = data.department || user.department;
     await run(
       `INSERT INTO leave_requests (id,employee_id,profile_id,employee_name,department,code,reason,dates,employee_signature,medical_certificate,recommender_id,recommender_name,president_required,note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'')`,
       [
@@ -389,7 +390,7 @@ export async function createLeave(input: unknown) {
         user.id,
         profile["id"],
         profile["full_name"],
-        user.department,
+        submittedDepartment,
         data.code,
         data.reason,
         JSON.stringify(dates),
@@ -413,7 +414,7 @@ export async function createLeave(input: unknown) {
       president
         ? "Leave request awaiting President/CEO approval"
         : "Leave request awaiting recommending approval",
-      `${String(profile["full_name"])} (${user.department}) filed ${LEAVE_TYPES[data.code]} for ${dates.join(", ")}. Open Leave Requests to review.`,
+      `${String(profile["full_name"])} (${submittedDepartment}) filed ${LEAVE_TYPES[data.code]} for ${dates.join(", ")}. Open Leave Requests to review.`,
       db,
     );
   });

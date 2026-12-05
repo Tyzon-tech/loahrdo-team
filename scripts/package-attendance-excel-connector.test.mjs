@@ -24,7 +24,7 @@ test("standalone installer needs no origin, source tree, database, or Office tru
     for (const entry of Object.values(zip.files).filter((entry) => !entry.dir)) {
       assert.match(
         entry.name,
-        /^(scripts\/(attendance-[\w-]+\.(mjs|ps1))|node_modules\/jszip\/|READ ME\.txt$|(?:Install|Uninstall) LOA Excel Connector\.cmd$)/,
+        /^(scripts\/(attendance-[\w-]+\.(mjs|ps1)|connector-version\.txt$)|node_modules\/jszip\/|READ ME\.txt$|(?:Install|Uninstall) LOA Excel Connector\.cmd$)/,
       );
       if (entry.name.startsWith("scripts/")) {
         assert.deepEqual(
@@ -47,6 +47,7 @@ test("standalone installer needs no origin, source tree, database, or Office tru
       startup,
       /New-ItemProperty[^\n]*(?:VBAWarnings|AllowSubfolders|DisableHyperlinkWarning)/,
     );
+    assert.doesNotMatch(startup, /laragon/i);
     await assert.rejects(
       exec(process.execPath, [
         path.join(root, "scripts/package-attendance-excel-connector.mjs"),

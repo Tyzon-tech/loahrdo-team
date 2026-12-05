@@ -237,6 +237,8 @@ export async function pullDesktopVersion({
     await execFileAsync("powershell.exe", [
       "-NoProfile",
       "-NonInteractive",
+      "-ExecutionPolicy",
+      "RemoteSigned",
       "-File",
       fileURLToPath(new URL("./attendance-workbook-locked-replace.ps1", import.meta.url)),
       "-Target",
@@ -357,9 +359,7 @@ async function main() {
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
   console.log(`Watching registered ${current.group} workbook at ${filePath}`);
-  console.log(
-    "Workbook edits are versioned privately; attendance and leave database writes remain disabled.",
-  );
+  console.log("Synchronizing workbook edits to the attendance server.");
 
   while (!stopping) {
     try {
@@ -436,6 +436,12 @@ async function main() {
       }
       if (fingerprint.sha256 === state.lastSyncedSha256) {
         await sleep(pollIntervalMs);
+        continue;
+      }
+      // Wait briefly to confirm Excel finished flushing rapid consecutive saves before queueing.
+      await sleep(350);
+      const settledInfo = await stat(filePath);
+      if (settledInfo.size !== info.size || settledInfo.mtimeMs !== info.mtimeMs) {
         continue;
       }
 

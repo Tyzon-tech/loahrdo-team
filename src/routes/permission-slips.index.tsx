@@ -173,13 +173,8 @@ function PermissionSlipsPage() {
 
   // Multi-step form state
   const [currentStep, setCurrentStep] = useState(0);
-  // New accounts start with a placeholder "General" department, so only prefill
-  // when the profile holds a real department. Employees can always change it.
-  const defaultDepartment = (() => {
-    const department = permissionViewer?.department?.trim() ?? "";
-    return department.toLowerCase() === "general" ? "" : department;
-  })();
-  const [department, setDepartment] = useState(defaultDepartment);
+  // Start blank so transferred employees always enter their current department explicitly.
+  const [department, setDepartment] = useState("");
   const [requestedDate, setRequestedDate] = useState("");
   const [timeOut, setTimeOut] = useState("");
   const [timeIn, setTimeIn] = useState("");
@@ -313,7 +308,7 @@ function PermissionSlipsPage() {
 
   function submitAnotherRequest() {
     setSubmittedId(null);
-    setDepartment(defaultDepartment);
+    setDepartment("");
     setRequestedDate("");
     setTimeOut("");
     setTimeIn("");

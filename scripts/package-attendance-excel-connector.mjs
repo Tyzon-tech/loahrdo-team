@@ -27,21 +27,29 @@ if (
   throw new Error("Use the institutional HTTPS origin. HTTP is available for loopback acceptance.");
 }
 
+const CONNECTOR_VERSION = (
+  await readFile(new URL("connector-version.txt", import.meta.url), "utf8")
+).trim();
 const zip = new JSZip();
+zip.file(
+  "scripts/connector-version.txt",
+  await readFile(new URL("connector-version.txt", import.meta.url)),
+);
 zip.file(
   "READ ME.txt",
   [
-    "LOA Excel Connector — Windows HR workstation setup",
+    `LOA Excel Connector v${CONNECTOR_VERSION} — Windows HR workstation setup`,
     "1. Extract this ZIP to a folder.",
-    "2. Double-click Install LOA Excel Connector.cmd. Microsoft Excel Desktop is required.",
+    "2. Double-click Install LOA Excel Connector.cmd (or run with /silent for IT GPO/Intune deployment). Microsoft Excel Desktop is required.",
     "3. Return to the HTTPS Attendance Tracker website and click Authorize this workstation.",
     "4. Allow the browser to open LOA Excel Connector, then wait for Workstation authorized.",
+    "Upgrading: re-run Install LOA Excel Connector.cmd; existing workstation authorization and pending workbook edits are preserved.",
     "Daily use: click Open in Microsoft Excel on the website and save normally in Excel.",
     "Keep the computer online until the website confirms the latest upload. Pending edits are retained if interrupted.",
-    "The connector starts at Windows sign-in. No local database or project installation is needed.",
+    "The connector starts at Windows sign-in. No local database, Laragon, VS Code, or project source code is needed.",
     "A new website domain or browser may require authorization again; no reinstallation or token entry is needed.",
-    "Windows or Office may request permission. IT must approve/sign the connector if organization policy requires it.",
-    "Do not disable Office protections. Employees viewing records or submitting leave do not need this connector.",
+    "Windows or Office may request permission. IT should Authenticode-sign the .ps1 files with an institutional code-signing certificate if policy requires AllSigned.",
+    "Do not disable Defender, SmartScreen, UAC, or Office protections. Employees viewing records or submitting leave do not need this connector.",
   ].join("\r\n"),
 );
 for (const file of [
@@ -59,6 +67,7 @@ zip.file(
   "Install LOA Excel Connector.cmd",
   [
     "@echo off",
+    "setlocal",
     "title LOA Excel Connector Setup",
     'if not exist "%~dp0scripts\\attendance-workbook-desktop-startup.ps1" (',
     "  echo.",
@@ -66,8 +75,12 @@ zip.file(
     "  echo   1. Right-click LOA-Excel-Connector.zip and click Extract All.",
     "  echo   2. Open the extracted folder and double-click Install LOA Excel Connector.",
     "  echo.",
-    "  pause",
+    '  if /I not "%~1"=="/silent" pause',
     "  exit /b 1",
+    ")",
+    'if /I "%~1"=="/silent" (',
+    '  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\\attendance-workbook-desktop-startup.ps1" -InstallWorkstation -Silent',
+    "  exit /b %ERRORLEVEL%",
     ")",
     'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\\attendance-workbook-desktop-startup.ps1" -InstallWorkstation',
     "pause",
@@ -77,8 +90,9 @@ zip.file(
   "Uninstall LOA Excel Connector.cmd",
   [
     "@echo off",
+    "setlocal",
     'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\\LOA\\excel-connector\\app\\scripts\\attendance-workbook-desktop-startup.ps1" -UninstallWorkstation',
-    "pause",
+    'if /I not "%~1"=="/silent" pause',
   ].join("\r\n"),
 );
 const jszip = new URL("../node_modules/jszip/", import.meta.url);

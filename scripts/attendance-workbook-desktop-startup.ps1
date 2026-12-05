@@ -1,6 +1,7 @@
 param(
   [switch]$Install,
   [switch]$InstallWorkstation,
+  [switch]$Silent,
   [switch]$UninstallWorkstation,
   [switch]$WorkstationHealth,
   [switch]$RegisterProtocolForWorkstation,
@@ -18,6 +19,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $watcher = Join-Path $PSScriptRoot 'attendance-workbook-desktop-sync.mjs'
 $launcher = Join-Path $PSScriptRoot 'attendance-workbook-desktop-launch.mjs'
+$connectorVersionFile = Join-Path $PSScriptRoot 'connector-version.txt'
+$connectorVersion = if (Test-Path -LiteralPath $connectorVersionFile -PathType Leaf) {
+  (Get-Content -LiteralPath $connectorVersionFile -Raw).Trim()
+} else { '2.1.0' }
 
 function Unregister-LoaExcelTrustedLocation {
   $officeBase = 'HKCU:\Software\Microsoft\Office'
@@ -90,6 +95,21 @@ function Install-LoaPortableNode {
   }
 }
 
+function Invoke-NodeCommand([string]$NodeExe, [string[]]$Arguments) {
+  $prevPref = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $raw = & $NodeExe @Arguments 2>&1
+    $code = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $prevPref
+  }
+  return [pscustomobject]@{
+    ExitCode = $code
+    Output = ($raw | Out-String).Trim()
+  }
+}
+
 function Find-LoaNodeExecutable([switch]$AllowAutoInstall) {
   $candidates = @(
     (Join-Path $workstationRoot 'runtime\node.exe')
@@ -100,16 +120,11 @@ function Find-LoaNodeExecutable([switch]$AllowAutoInstall) {
     (Join-Path $env:ProgramFiles 'nodejs\node.exe'),
     (Join-Path $env:LOCALAPPDATA 'Programs\nodejs\node.exe')
   )
-  $laragonNodeRoot = 'C:\laragon\bin\nodejs'
-  if (Test-Path -LiteralPath $laragonNodeRoot) {
-    Get-ChildItem -LiteralPath $laragonNodeRoot -Directory -ErrorAction SilentlyContinue |
-      Sort-Object Name -Descending |
-      ForEach-Object { $candidates += (Join-Path $_.FullName 'node.exe') }
-  }
   foreach ($candidate in $candidates) {
     if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
       try {
-        if ([version]((& $candidate --version).TrimStart('v')) -ge [version]'22.12.0') {
+        $ver = Invoke-NodeCommand $candidate @('--version')
+        if ($ver.ExitCode -eq 0 -and [version]($ver.Output.TrimStart('v')) -ge [version]'22.12.0') {
           return $candidate
         }
       } catch {}
@@ -118,7 +133,19 @@ function Find-LoaNodeExecutable([switch]$AllowAutoInstall) {
   if ($AllowAutoInstall) {
     return Install-LoaPortableNode
   }
-  throw 'IT must install Node.js 22.12 or later.'
+  throw 'Node.js 22.12 or later was not found on this workstation. Re-run Install LOA Excel Connector.'
+}
+
+function Resolve-ConnectorNode($Settings) {
+  if ($Settings -and $Settings.node -and (Test-Path -LiteralPath $Settings.node -PathType Leaf)) {
+    return [string]$Settings.node
+  }
+  $resolved = Find-LoaNodeExecutable
+  if ($Settings) {
+    if ($Settings.PSObject.Properties['node']) { $Settings.node = $resolved }
+    else { $Settings | Add-Member -NotePropertyName node -NotePropertyValue $resolved }
+  }
+  return $resolved
 }
 
 function Register-LoaExcelProtocol {
@@ -129,7 +156,7 @@ function Register-LoaExcelProtocol {
   New-Item -Path "$protocol\DefaultIcon" -Force | Out-Null
   Set-Item -Path "$protocol\DefaultIcon" -Value "$env:SystemRoot\System32\shell32.dll,70"
   New-Item -Path "$protocol\shell\open\command" -Force | Out-Null
-  $command = '"{0}" -NoProfile -NonInteractive -WindowStyle Hidden -File "{1}" -LaunchUri "%1"' -f (Get-Command powershell.exe).Source, $PSCommandPath
+  $command = '"{0}" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "{1}" -LaunchUri "%1"' -f (Get-Command powershell.exe).Source, $PSCommandPath
   Set-Item -Path "$protocol\shell\open\command" -Value $command
 }
 
@@ -163,14 +190,20 @@ function Get-ConnectorOrigin([string]$Value) {
   return $uri.GetLeftPart([UriPartial]::Authority)
 }
 
-function Get-ConnectorIdentity([string]$Origin) {
-  $node = if (Test-Path -LiteralPath $workstationConfig) {
-    (Get-Content -LiteralPath $workstationConfig -Raw | ConvertFrom-Json).node
-  } else { (Get-Command node.exe -ErrorAction Stop).Source }
+function Get-ConnectorIdentity([string]$Origin, [string]$NodeExe = $null) {
+  $node = if ($NodeExe -and (Test-Path -LiteralPath $NodeExe -PathType Leaf)) {
+    $NodeExe
+  } elseif (Test-Path -LiteralPath $workstationConfig) {
+    $cfg = Get-Content -LiteralPath $workstationConfig -Raw | ConvertFrom-Json
+    Resolve-ConnectorNode $cfg
+  } else { Find-LoaNodeExecutable }
   $verifier = Join-Path $PSScriptRoot 'attendance-excel-verify-identity.mjs'
-  $result = & $node $verifier $Origin 2>&1
-  if ($LASTEXITCODE -ne 0) { throw 'The website did not prove its Excel connector identity.' }
-  $identity = ($result | Out-String) | ConvertFrom-Json
+  $res = Invoke-NodeCommand $node @($verifier, $Origin)
+  if ($res.ExitCode -ne 0) {
+    $detail = if ($res.Output) { $res.Output } else { 'The website did not prove its Excel connector identity.' }
+    throw $detail
+  }
+  $identity = $res.Output | ConvertFrom-Json
   if ($identity.serverId -notmatch '^[a-f0-9]{64}$' -or -not $identity.publicKey) {
     throw 'The website returned an invalid Excel connector identity.'
   }
@@ -184,13 +217,22 @@ function Assert-ConnectorTicket([string]$Action, [string]$Origin, [string]$Ticke
   $env:LOA_EXCEL_SIGNATURE = $Signature
   $env:LOA_EXCEL_PINNED_KEY = $PublicKey
   try {
-    $result = & $Node (Join-Path $PSScriptRoot 'attendance-excel-verify-identity.mjs') --ticket-proof 2>&1
-    if ($LASTEXITCODE -ne 0 -or ($result | Out-String).Trim() -ne 'verified') {
+    $res = Invoke-NodeCommand $Node @((Join-Path $PSScriptRoot 'attendance-excel-verify-identity.mjs'), '--ticket-proof')
+    if ($res.ExitCode -ne 0 -or $res.Output -ne 'verified') {
       throw 'The website launch ticket is not signed by the authorized application.'
     }
   } finally {
     Remove-Item Env:LOA_EXCEL_ACTION,Env:LOA_EXCEL_ORIGIN,Env:LOA_EXCEL_TICKET,Env:LOA_EXCEL_SIGNATURE,Env:LOA_EXCEL_PINNED_KEY -ErrorAction SilentlyContinue
   }
+}
+
+function Sanitize-DiagnosticMessage([string]$Message) {
+  if (-not $Message) { return '' }
+  $clean = ($Message -replace '\r?\n', ' ').Trim()
+  $clean = $clean -replace 'Bearer\s+[A-Za-z0-9._~+/-]+=*', 'Bearer [redacted]'
+  $clean = $clean -replace '(ticket|proof|token|credential)=[^&\s]+', '$1=[redacted]'
+  if ($clean.Length -gt 240) { return $clean.Substring(0, 240) }
+  return $clean
 }
 
 function Write-ConnectorLog([string]$Operation, [string]$Origin, [System.Management.Automation.ErrorRecord]$Failure) {
@@ -200,15 +242,26 @@ function Write-ConnectorLog([string]$Operation, [string]$Origin, [System.Managem
   if ($Failure.Exception -is [System.Net.WebException]) {
     $networkStatus = $Failure.Exception.Status.ToString()
   }
+  $logPath = Join-Path $workstationRoot 'connector.log'
+  if (Test-Path -LiteralPath $logPath -PathType Leaf) {
+    try {
+      if ((Get-Item -LiteralPath $logPath).Length -gt 2MB) {
+        $prevLog = Join-Path $workstationRoot 'connector.prev.log'
+        Move-Item -LiteralPath $logPath -Destination $prevLog -Force
+      }
+    } catch {}
+  }
   $entry = @{
     timestamp = [DateTime]::UtcNow.ToString('o')
+    version = $connectorVersion
     operation = $Operation
     origin = $Origin
     errorType = $Failure.Exception.GetType().Name
     httpStatus = $status
     networkStatus = $networkStatus
+    detail = Sanitize-DiagnosticMessage $Failure.Exception.Message
   } | ConvertTo-Json -Compress
-  Add-Content -LiteralPath (Join-Path $workstationRoot 'connector.log') -Value $entry -Encoding UTF8
+  Add-Content -LiteralPath $logPath -Value $entry -Encoding UTF8
 }
 
 function Set-WorkstationConfig($Settings) {
@@ -348,7 +401,15 @@ function Sync-WorkstationHealth($Settings, $Context, [string]$Origin, [bool]$All
     }
   }
   if (-not $current) { return $null }
-  $result = Invoke-DeviceAction $Origin @{ action = 'health' } $current
+  $result = Invoke-DeviceAction $Origin @{ action = 'health'; connectorVersion = $connectorVersion } $current
+  if ($result -and $result.PSObject.Properties['latestConnectorVersion'] -and $result.latestConnectorVersion) {
+    try {
+      $needsUpdate = [version]$result.latestConnectorVersion -gt [version]$connectorVersion
+      $val = if ($needsUpdate) { [string]$result.latestConnectorVersion } else { $null }
+      if ($Settings.PSObject.Properties['updateAvailable']) { $Settings.updateAvailable = $val }
+      else { $Settings | Add-Member -NotePropertyName updateAvailable -NotePropertyValue $val }
+    } catch {}
+  }
   if ($AllowRenewal -and $result.renewalDue) {
     $next = New-DeviceCredential
     $Context.pending = Protect-DeviceCredential $next
@@ -379,27 +440,47 @@ function Invoke-WithWorkstationConfig([scriptblock]$Action) {
 }
 
 if ($InstallWorkstation) {
-  Write-Output 'Setting up LOA Excel Connector...'
+  if (-not $Silent) { Write-Output "Setting up LOA Excel Connector v$connectorVersion..." }
   $packageOrigin = $null
   $originFile = Join-Path $PSScriptRoot 'connector-origin.txt'
   if (Test-Path -LiteralPath $originFile) {
     $packageOrigin = Get-ConnectorOrigin ((Get-Content -LiteralPath $originFile -Raw).Trim())
   }
   $node = Find-LoaNodeExecutable -AllowAutoInstall
-  if ([version]((& $node --version).TrimStart('v')) -lt [version]'22.12.0') { throw 'Could not prepare a compatible runtime.' }
+  $nodeVer = Invoke-NodeCommand $node @('--version')
+  if ($nodeVer.ExitCode -ne 0 -or [version]($nodeVer.Output.TrimStart('v')) -lt [version]'22.12.0') {
+    throw 'Could not prepare a compatible runtime.'
+  }
+  # Stop any running background health task before replacing installed script files so upgrades take effect immediately.
+  Stop-ScheduledTask -TaskName $workstationTask -ErrorAction SilentlyContinue
   $installRoot = Join-Path $workstationRoot 'app'
   [IO.Directory]::CreateDirectory((Join-Path $installRoot 'scripts')) | Out-Null
   [IO.Directory]::CreateDirectory((Join-Path $installRoot 'public')) | Out-Null
-  foreach ($asset in @('attendance-workbook-desktop-startup.ps1','attendance-workbook-desktop-launch.mjs','attendance-workbook-desktop-sync.mjs','attendance-workbook-locked-replace.ps1','attendance-workbooks.mjs','attendance-excel-verify-identity.mjs','connector-origin.txt')) {
-    if ($asset -eq 'connector-origin.txt' -and -not (Test-Path -LiteralPath $originFile)) { continue }
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $asset) -Destination (Join-Path $installRoot 'scripts') -Force
+  foreach ($asset in @('attendance-workbook-desktop-startup.ps1','attendance-workbook-desktop-launch.mjs','attendance-workbook-desktop-sync.mjs','attendance-workbook-locked-replace.ps1','attendance-workbooks.mjs','attendance-excel-verify-identity.mjs','connector-version.txt','connector-origin.txt')) {
+    $srcAsset = Join-Path $PSScriptRoot $asset
+    if (-not (Test-Path -LiteralPath $srcAsset -PathType Leaf)) {
+      if ($asset -in @('connector-origin.txt','connector-version.txt')) { continue }
+    }
+    $dstAsset = Join-Path $installRoot "scripts\$asset"
+    Copy-Item -LiteralPath $srcAsset -Destination $dstAsset -Force
+    Unblock-File -LiteralPath $dstAsset -ErrorAction SilentlyContinue
   }
   Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'node_modules') -Destination $installRoot -Recurse -Force
   $installed = Join-Path $installRoot 'scripts\attendance-workbook-desktop-startup.ps1'
   if (-not (Test-Path -LiteralPath $workstationConfig)) {
-    Set-WorkstationConfig @{ url = $packageOrigin; node = $node; credential = $null; pending = $null; servers = @() }
+    Set-WorkstationConfig @{ url = $packageOrigin; node = $node; connectorVersion = $connectorVersion; credential = $null; pending = $null; servers = @() }
+  } else {
+    Invoke-WithWorkstationConfig {
+      param($existingSettings)
+      if ($existingSettings.PSObject.Properties['node']) { $existingSettings.node = $node }
+      else { $existingSettings | Add-Member -NotePropertyName node -NotePropertyValue $node }
+      if ($existingSettings.PSObject.Properties['connectorVersion']) { $existingSettings.connectorVersion = $connectorVersion }
+      else { $existingSettings | Add-Member -NotePropertyName connectorVersion -NotePropertyValue $connectorVersion }
+      if ($packageOrigin -and -not $existingSettings.url) { $existingSettings.url = $packageOrigin }
+      Set-WorkstationConfig $existingSettings
+    } | Out-Null
   }
-  $action = New-ScheduledTaskAction -Execute (Get-Command powershell.exe).Source -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -File `"$installed`" -WorkstationHealth"
+  $action = New-ScheduledTaskAction -Execute (Get-Command powershell.exe).Source -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File `"$installed`" -WorkstationHealth"
   $windowsUser = [Security.Principal.WindowsIdentity]::GetCurrent().Name
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $windowsUser
   $principal = New-ScheduledTaskPrincipal -UserId $windowsUser -LogonType Interactive -RunLevel Limited
@@ -407,8 +488,10 @@ if ($InstallWorkstation) {
   Register-ScheduledTask -TaskName $workstationTask -Action $action -Trigger $trigger -Principal $principal -Settings $taskSettings -Description 'Check LOA Excel workstation authorization' -Force | Out-Null
   & $installed -RegisterProtocolForWorkstation
   Start-ScheduledTask -TaskName $workstationTask
-  Write-Output ''
-  Write-Output 'Ready! Close this window, return to Attendance Tracker in your browser, and click "Authorize this workstation".'
+  if (-not $Silent) {
+    Write-Output ''
+    Write-Output "Ready (v$connectorVersion)! Close this window, return to Attendance Tracker in your browser, and click `"Authorize this workstation`" if not yet authorized."
+  }
   return
 }
 
@@ -422,21 +505,39 @@ if ($WorkstationHealth) {
     try {
       Invoke-WithWorkstationConfig {
         param($settings)
-        $contexts = @($settings.servers)
+        $resolvedNode = Resolve-ConnectorNode $settings
+        $contexts = @($settings.servers | Where-Object { $null -ne $_ })
         if ($contexts.Count -eq 0 -and $settings.url) {
-          $origin = Get-ConnectorOrigin $settings.url
-          $identity = Get-ConnectorIdentity $origin
-          $contexts = @(Get-ConnectorServerContext $settings $identity $origin)
+          try {
+            $origin = Get-ConnectorOrigin $settings.url
+            $identity = Get-ConnectorIdentity $origin $resolvedNode
+            $contexts = @(Get-ConnectorServerContext $settings $identity $origin)
+          } catch {
+            try { Write-ConnectorLog 'scheduled-health' ([string]$settings.url) $_ } catch {}
+          }
         }
         foreach ($context in $contexts) {
-          $origin = Get-ConnectorOrigin $context.origin
-          $identity = Get-ConnectorIdentity $origin
-          if ($identity.serverId -ne $context.serverId -or ($context.publicKey -and $identity.publicKey -ne $context.publicKey)) {
-            throw 'The saved server origin no longer matches its verified identity.'
+          $ctxOrigin = if ($context.origin) { [string]$context.origin } else { '' }
+          if (-not $ctxOrigin) { continue }
+          if ($context.PSObject.Properties['authExpired'] -and $context.authExpired -eq $true) { continue }
+          try {
+            $origin = Get-ConnectorOrigin $ctxOrigin
+            $identity = Get-ConnectorIdentity $origin $resolvedNode
+            if ($identity.serverId -ne $context.serverId -or ($context.publicKey -and $identity.publicKey -ne $context.publicKey)) {
+              throw 'The saved server origin no longer matches its verified identity.'
+            }
+            $context = Get-ConnectorServerContext $settings $identity $origin
+            $context.origin = $origin
+            Sync-WorkstationHealth $settings $context $origin $true | Out-Null
+          } catch {
+            $status = $null
+            try { $status = [int]$_.Exception.Response.StatusCode } catch {}
+            if ($status -eq 401) {
+              if ($context.PSObject.Properties['authExpired']) { $context.authExpired = $true }
+              else { $context | Add-Member -NotePropertyName authExpired -NotePropertyValue $true }
+            }
+            try { Write-ConnectorLog 'scheduled-health' $ctxOrigin $_ } catch {}
           }
-          $context = Get-ConnectorServerContext $settings $identity $origin
-          $context.origin = $origin
-          Sync-WorkstationHealth $settings $context $origin $true | Out-Null
         }
         Set-WorkstationConfig $settings
       } | Out-Null
@@ -516,15 +617,17 @@ if ($LaunchUri -match '^loa-excel://(pair|session)/?\?ticket=([A-Za-z0-9_-]{43})
   try {
     $launch = Invoke-WithWorkstationConfig {
       param($settings)
+      $resolvedNode = Resolve-ConnectorNode $settings
       $origin = if ($encodedOrigin) {
         Get-ConnectorOrigin ([Uri]::UnescapeDataString($encodedOrigin))
       } else {
         Get-ConnectorOrigin $settings.url
       }
-      $identity = Get-ConnectorIdentity $origin
+      $identity = Get-ConnectorIdentity $origin $resolvedNode
       $serverId = $identity.serverId
       $context = Get-ConnectorServerContext $settings $identity $origin
-      Assert-ConnectorTicket $operation $origin $ticket $ticketProof $context.publicKey $settings.node
+      if ($context.PSObject.Properties['authExpired']) { $context.authExpired = $false }
+      Assert-ConnectorTicket $operation $origin $ticket $ticketProof $context.publicKey $resolvedNode
       Set-WorkstationConfig $settings
       if ($operation -eq 'pair') {
         try { Sync-WorkstationHealth $settings $context $origin $false | Out-Null } catch {
@@ -572,8 +675,19 @@ if ($LaunchUri -match '^loa-excel://(pair|session)/?\?ticket=([A-Za-z0-9_-]{43})
         $env:ATTENDANCE_EXCEL_DEVICE_CREDENTIAL = $launch.credential
         $arguments = @('--url', $launch.origin, '--server-id', $launch.serverId, '--public-key', $launch.publicKey, '--workbook-id', $launch.response.workbookId, '--actor-id', $launch.response.actorId)
         if ($launch.legacyOrigin) { $arguments += @('--legacy-cache-origin', $launch.legacyOrigin) }
-        $output = & $launch.node $launcher @arguments 2>&1
-        if ($LASTEXITCODE -ne 0) { Show-LauncherError ($output | Out-String); exit 1 }
+        $prevErrorPref = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+          $output = & $launch.node $launcher @arguments 2>&1
+        } finally {
+          $ErrorActionPreference = $prevErrorPref
+        }
+        if ($LASTEXITCODE -ne 0) {
+          $detail = ($output | Out-String).Trim()
+          if (-not $detail) { $detail = "The workbook connector could not open this workbook." }
+          Show-LauncherError $detail
+          exit 1
+        }
       } finally {
         Remove-Item Env:ATTENDANCE_WORKBOOK_CONNECTOR_TOKEN,Env:ATTENDANCE_EXCEL_DEVICE_CREDENTIAL -ErrorAction SilentlyContinue
       }
@@ -621,7 +735,7 @@ if ($Install) {
   }
   $settings | ConvertTo-Json | Set-Content -LiteralPath $Config -Encoding UTF8 -NoNewline
   $taskName = "LOA Attendance Workbook $WorkbookId"
-  $action = New-ScheduledTaskAction -Execute (Get-Command powershell.exe).Source -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -File `"$PSCommandPath`" -Config `"$Config`""
+  $action = New-ScheduledTaskAction -Execute (Get-Command powershell.exe).Source -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File `"$PSCommandPath`" -Config `"$Config`""
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
   try {
     Register-LoaExcelProtocol

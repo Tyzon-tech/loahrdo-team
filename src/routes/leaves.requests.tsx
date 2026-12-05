@@ -396,7 +396,6 @@ function LeaveApplications() {
       {creating ? (
         <NewLeave
           name={profile!.name}
-          department={user.department}
           cycleStart={profile!.cycleStart}
           cycleEnd={profile!.cycleEnd}
           workingDates={profile!.workingDates}
@@ -593,7 +592,6 @@ const OTHER_LEAVE_CODES = ["M", "P", "SP", "SIL"] as const;
 
 function NewLeave({
   name,
-  department,
   cycleStart,
   cycleEnd,
   workingDates,
@@ -605,7 +603,6 @@ function NewLeave({
   submit,
 }: {
   name: string;
-  department: string;
   cycleStart: string;
   cycleEnd: string;
   workingDates: string[] | null;
@@ -626,7 +623,8 @@ function NewLeave({
   submit: (data: unknown) => Promise<void>;
 }) {
   const [id] = useState(() => crypto.randomUUID());
-  const [code, setCode] = useState<keyof typeof LEAVE_TYPES>("V"),
+  const [departmentInput, setDepartmentInput] = useState(""),
+    [code, setCode] = useState<keyof typeof LEAVE_TYPES>("V"),
     [reason, setReason] = useState(""),
     [start, setStart] = useState(""),
     [end, setEnd] = useState(""),
@@ -662,6 +660,7 @@ function NewLeave({
         event.preventDefault();
         void submit({
           id,
+          department: departmentInput.trim(),
           code,
           reason,
           dates: selected,
@@ -695,8 +694,20 @@ function NewLeave({
               </div>
             </div>
             <div className="flex items-baseline gap-2 sm:max-w-[66%]">
-              <span className="shrink-0">Department:</span>
-              <span className="flex-1 border-b border-black px-1.5 font-medium">{department}</span>
+              <label htmlFor="leave-department" className="shrink-0">
+                Department:
+              </label>
+              <input
+                id="leave-department"
+                type="text"
+                required
+                minLength={2}
+                maxLength={190}
+                value={departmentInput}
+                onChange={(event) => setDepartmentInput(event.target.value)}
+                placeholder="Enter current department / office"
+                className="flex-1 border-b border-black bg-transparent px-1.5 font-medium outline-none placeholder:font-normal placeholder:text-neutral-400 focus:border-b-2"
+              />
             </div>
           </div>
 
@@ -971,6 +982,7 @@ function NewLeave({
           className="min-h-10 px-6"
           disabled={
             busy ||
+            departmentInput.trim().length < 2 ||
             !signature ||
             !selected.length ||
             Boolean(fileError) ||

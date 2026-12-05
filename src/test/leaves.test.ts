@@ -31,6 +31,10 @@ describe("leave application boundaries", () => {
     expect(
       createLeaveSchema.safeParse({ ...application, recommender_id: "attacker" }).success,
     ).toBe(false);
+    expect(
+      createLeaveSchema.safeParse({ ...application, department: "Finance & Accounting" }).success,
+    ).toBe(true);
+    expect(createLeaveSchema.safeParse({ ...application, department: "A" }).success).toBe(false);
   });
   it("requires medical evidence for multi-day sick leave and reasons for rejection", () => {
     expect(

@@ -32,7 +32,7 @@ function NewRequest() {
   if (!viewer) return null;
 
   const initial: RequestInput = {
-    department: viewer.department,
+    department: "",
     destinations: [""],
     passengers: Number.NaN,
     dateStart: "",
