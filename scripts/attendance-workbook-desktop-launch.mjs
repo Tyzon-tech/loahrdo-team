@@ -1,7 +1,17 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { copyFile, link, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  link,
+  mkdir,
+  open,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import os from "node:os";
@@ -402,8 +412,18 @@ foreach ($regPath in @(
 )) {
   try {
     $val = (Get-ItemProperty -LiteralPath $regPath -ErrorAction Stop).'(default)'
-    if ($val -and (Test-Path -LiteralPath $val -PathType Leaf)) { $excelExe = $val; break }
+    if ($val) {
+      $val = $val.Trim().Trim('"')
+      if (Test-Path -LiteralPath $val -PathType Leaf) { $excelExe = $val; break }
+    }
   } catch {}
+}
+if (-not $excelExe) {
+  foreach ($base in @($env:ProgramFiles, \${env:ProgramFiles(x86)})) {
+    if (-not $base) { continue }
+    $fallback = Join-Path $base 'Microsoft Office\\root\\Office16\\EXCEL.EXE'
+    if (Test-Path -LiteralPath $fallback -PathType Leaf) { $excelExe = $fallback; break }
+  }
 }
 $excelArgs = if ($sameNameOtherPath) { '/x "{0}"' -f $path } else { '"{0}"' -f $path }
 if ($excelExe) {
@@ -415,6 +435,7 @@ if ($excelExe) {
     Start-Process -FilePath $path -ErrorAction Stop
   }
 }
+Write-Output 'LOA_EXCEL_LAUNCHED'
 for ($attempt = 0; $attempt -lt 20; $attempt++) {
   Start-Sleep -Milliseconds 300
   try {
@@ -427,17 +448,29 @@ for ($attempt = 0; $attempt -lt 20; $attempt++) {
     }
   } catch {}
 }
+exit 0
 `;
   const env = workbookEnvironment(filePath);
   if (focusDate) {
     env.LOA_FOCUS_YEAR = String(focusDate.year);
     env.LOA_FOCUS_MONTH = String(focusDate.month);
   }
-  await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
-    env,
-    windowsHide: true,
-    timeout: 20_000,
-  });
+  try {
+    await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+      env,
+      windowsHide: true,
+      timeout: 30_000,
+    });
+  } catch (error) {
+    const out = typeof error?.stdout === "string" ? error.stdout : "";
+    // If Excel already launched (e.g. slow first-time startup or Office macro prompt delayed COM focus), do not fail the launch.
+    if (out.includes("LOA_EXCEL_LAUNCHED") || (await fastWorkbookOpen(filePath))) {
+      return;
+    }
+    throw new Error(
+      "Could not open Microsoft Excel. Make sure Microsoft Excel Desktop is installed and try again.",
+    );
+  }
 }
 
 function workbookEnvironment(filePath) {
@@ -501,6 +534,34 @@ function startLeaseKeeper({ appUrl, leaseId, filePath }) {
   child.unref();
 }
 
+async function fastWorkbookOpen(filePath) {
+  const lockFile = path.join(path.dirname(filePath), `~$${path.basename(filePath)}`);
+  if (await exists(lockFile)) return true;
+  let handle;
+  try {
+    handle = await open(filePath, "r+");
+    return false;
+  } catch (error) {
+    if (error && error.code === "ENOENT") return false;
+    return true;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+async function hasUnsyncedLocalSave(filePath) {
+  const dir = path.dirname(filePath);
+  if (await exists(path.join(dir, "pending-upload.json"))) return true;
+  try {
+    const state = JSON.parse(await readFile(path.join(dir, "connector-state.json"), "utf8"));
+    if (!state?.lastSyncedSha256) return false;
+    const { sha256 } = await fingerprintWorkbook(await readFile(filePath));
+    return sha256 !== state.lastSyncedSha256;
+  } catch {
+    return false;
+  }
+}
+
 async function keeperMain(options) {
   const rawUrl = options.get("--url");
   const leaseId = options.get("--lease");
@@ -543,41 +604,51 @@ async function keeperMain(options) {
   };
   process.once("SIGINT", () => void release().finally(() => process.exit(0)));
   process.once("SIGTERM", () => void release().finally(() => process.exit(0)));
-  await sleep(30_000);
+  // Excel is already open before keeper starts; brief grace avoids flickering during initial paint.
+  await sleep(watcher ? 3_000 : 15_000);
   let closedChecks = 0;
+  let lastRenewAt = Date.now();
+  const renewEveryMs = watcher ? 15_000 : leaseRenewIntervalMs;
+  const checkEveryMs = watcher ? 1_200 : 10_000;
   for (;;) {
-    // shortcut: the lease follows the workbook lock or any Excel process, not a specific workbook handle; it may outlive the workbook until Excel closes.
     const workbookOpen = watcher
-      ? await workbookIsOpen(filePath)
+      ? await fastWorkbookOpen(filePath)
       : (await exists(path.join(path.dirname(filePath), `~$${path.basename(filePath)}`))) ||
         (await excelIsRunning());
     if (workbookOpen) {
       closedChecks = 0;
     } else {
       closedChecks += 1;
-      if (closedChecks >= 3) {
-        // Wait for any queued save to finish uploading before releasing the lease and stopping watcher.
-        const pendingFile = path.join(path.dirname(filePath), "pending-upload.json");
+      if (closedChecks >= 2 && (!watcher || !(await workbookIsOpen(filePath)))) {
+        // Wait for any final save-and-close edit to finish uploading before releasing the lease.
         const drainDeadline = Date.now() + 90_000;
-        while (watcher && (await exists(pendingFile)) && Date.now() < drainDeadline) {
-          await sleep(2_000);
+        while (
+          watcher &&
+          watcher.exitCode === null &&
+          (await hasUnsyncedLocalSave(filePath)) &&
+          Date.now() < drainDeadline
+        ) {
+          await sleep(250);
         }
         await release();
         return;
       }
     }
-    try {
-      await sendWithBoundedRetries(() =>
-        requestJson(endpoint, token, {
-          method: "POST",
-          body: JSON.stringify({ action: "renew", leaseId }),
-        }),
-      );
-    } catch (error) {
-      if (error.status === 400 || error.status === 401 || error.status === 409) return;
-      console.warn(`Editing lease renewal postponed: ${error.message}`);
+    if (Date.now() - lastRenewAt >= renewEveryMs) {
+      try {
+        await sendWithBoundedRetries(() =>
+          requestJson(endpoint, token, {
+            method: "POST",
+            body: JSON.stringify({ action: "renew", leaseId }),
+          }),
+        );
+        lastRenewAt = Date.now();
+      } catch (error) {
+        if (error.status === 400 || error.status === 401 || error.status === 409) return;
+        console.warn(`Editing lease renewal postponed: ${error.message}`);
+      }
     }
-    await sleep(watcher ? 15_000 : leaseRenewIntervalMs);
+    await sleep(checkEveryMs);
   }
 }
 

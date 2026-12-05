@@ -24,7 +24,7 @@ import {
   signAttendanceExcelTicket,
 } from "./attendance-excel-identity";
 
-const CONNECTOR_VERSION = "2.1.0";
+const CONNECTOR_VERSION = "2.1.2";
 const uuid = z.string().uuid();
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const newSecret = () => randomBytes(32).toString("base64url");

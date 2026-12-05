@@ -675,16 +675,13 @@ if ($LaunchUri -match '^loa-excel://(pair|session)/?\?ticket=([A-Za-z0-9_-]{43})
         $env:ATTENDANCE_EXCEL_DEVICE_CREDENTIAL = $launch.credential
         $arguments = @('--url', $launch.origin, '--server-id', $launch.serverId, '--public-key', $launch.publicKey, '--workbook-id', $launch.response.workbookId, '--actor-id', $launch.response.actorId)
         if ($launch.legacyOrigin) { $arguments += @('--legacy-cache-origin', $launch.legacyOrigin) }
-        $prevErrorPref = $ErrorActionPreference
-        $ErrorActionPreference = 'Continue'
-        try {
-          $output = & $launch.node $launcher @arguments 2>&1
-        } finally {
-          $ErrorActionPreference = $prevErrorPref
-        }
-        if ($LASTEXITCODE -ne 0) {
-          $detail = ($output | Out-String).Trim()
-          if (-not $detail) { $detail = "The workbook connector could not open this workbook." }
+        $launchResult = Invoke-NodeCommand $launch.node (@($launcher) + $arguments)
+        if ($launchResult.ExitCode -ne 0) {
+          $firstLine = ($launchResult.Output -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1)
+          $detail = Sanitize-DiagnosticMessage $firstLine
+          if (-not $detail -or $detail -match 'Command failed:') {
+            $detail = "Could not open this workbook in Microsoft Excel. Please try again or check $workstationRoot\connector.log."
+          }
           Show-LauncherError $detail
           exit 1
         }

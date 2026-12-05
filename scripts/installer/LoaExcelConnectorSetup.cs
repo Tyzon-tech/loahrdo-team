@@ -12,14 +12,14 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Lyceum of Alabang HRDO Excel Attendance Connector Installer")]
 [assembly: AssemblyCompany("Lyceum of Alabang")]
 [assembly: AssemblyProduct("LOA Excel Connector")]
-[assembly: AssemblyVersion("2.1.0.0")]
-[assembly: AssemblyFileVersion("2.1.0.0")]
+[assembly: AssemblyVersion("2.1.2.0")]
+[assembly: AssemblyFileVersion("2.1.2.0")]
 
 namespace LoaExcelConnectorSetup
 {
     static class Program
     {
-        const string AppVersion = "2.1.0";
+        const string AppVersion = "2.1.2";
         const string PayloadResource = "LOA-Excel-Connector.zip";
         const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\LOAExcelConnector";
 
@@ -281,7 +281,7 @@ namespace LoaExcelConnectorSetup
             {
                 Text = _uninstallMode
                     ? "Uninstall LOA Excel Connector"
-                    : (existing != null ? "Update LOA Excel Connector (v2.1.0)" : "Install LOA Excel Connector (v2.1.0)"),
+                    : (existing != null ? "Update LOA Excel Connector (v2.1.2)" : "Install LOA Excel Connector (v2.1.2)"),
                 ForeColor = Color.White,
                 Font = new Font("Segoe UI", 12.5f, FontStyle.Bold),
                 AutoSize = true,

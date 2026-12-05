@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Download, ExternalLink, FileSpreadsheet } from "lucide-react";
 import { EmptyState } from "@/components/app/PageHeader";
@@ -10,7 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { ATTENDANCE_REFRESH_MS, DEPARTMENT_LABELS } from "@/lib/attendance";
+import { DEPARTMENT_LABELS } from "@/lib/attendance";
 import { ApiError, unwrap } from "@/lib/api";
 import { attendanceExcelBrowserFn, listAttendanceTrackersFn } from "@/server-functions";
 
@@ -85,42 +85,51 @@ export function AttendanceTracker({ actorId }: { actorId: string }) {
   const trackers = useQuery({
     queryKey: ["attendance-trackers", actorId],
     queryFn: () => unwrap(listAttendanceTrackersFn()),
-    refetchInterval: ATTENDANCE_REFRESH_MS,
+    refetchInterval: (query) => {
+      const items = query.state.data ?? [];
+      return items.some((item) => item.editing === "in-use") ? 2_000 : 5_000;
+    },
     refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
   });
+  const refetchTrackers = trackers.refetch;
   const workbooks = trackers.data ?? [];
   const cycles = [...new Map(workbooks.map((workbook) => [workbook.cycleId, workbook])).values()];
   const cycleId =
     cycles.find((cycle) => cycle.cycleId === selectedCycle)?.cycleId ?? cycles[0]?.cycleId;
 
-  async function launchAuthorizedWorkbook(workbookId: string, activeDeviceId: string) {
-    setOpeningId(workbookId);
-    setFeedback(undefined);
-    try {
-      const origin = window.location.origin;
-      const { uri } = await unwrap(
-        attendanceExcelBrowserFn({
-          data: { action: "launch", workbookId, origin, deviceId: activeDeviceId },
-        }),
-      );
-      if (!uri) throw new Error();
-      openExcelProtocol(uri);
-      setFeedback({
-        message:
-          "Opening in Microsoft Excel. Save normally in Excel to synchronize automatically across all computers.",
-      });
-    } catch (error) {
-      setFeedback({
-        message:
-          error instanceof Error
-            ? error.message
-            : "Could not open Microsoft Excel. Make sure Microsoft Excel Desktop is installed on this computer.",
-        error: true,
-      });
-    } finally {
-      setOpeningId(null);
-    }
-  }
+  const launchAuthorizedWorkbook = useCallback(
+    async (workbookId: string, activeDeviceId: string) => {
+      setOpeningId(workbookId);
+      setFeedback(undefined);
+      try {
+        const origin = window.location.origin;
+        const { uri } = await unwrap(
+          attendanceExcelBrowserFn({
+            data: { action: "launch", workbookId, origin, deviceId: activeDeviceId },
+          }),
+        );
+        if (!uri) throw new Error();
+        openExcelProtocol(uri);
+        window.setTimeout(() => void refetchTrackers(), 1_500);
+        setFeedback({
+          message:
+            "Opening in Microsoft Excel. Save normally in Excel to synchronize automatically across all computers.",
+        });
+      } catch (error) {
+        setFeedback({
+          message:
+            error instanceof Error
+              ? error.message
+              : "Could not open Microsoft Excel. Make sure Microsoft Excel Desktop is installed on this computer.",
+          error: true,
+        });
+      } finally {
+        setOpeningId(null);
+      }
+    },
+    [refetchTrackers],
+  );
 
   async function startBootstrapAuthorization(targetWorkbookId?: string) {
     if (targetWorkbookId) setPendingWorkbookId(targetWorkbookId);
@@ -165,7 +174,7 @@ export function AttendanceTracker({ actorId }: { actorId: string }) {
     setSetupOpen(false);
     setPairing(undefined);
     void launchAuthorizedWorkbook(targetId, recognizedDevice);
-  }, [recognizedDevice, pendingWorkbookId]);
+  }, [recognizedDevice, pendingWorkbookId, launchAuthorizedWorkbook]);
 
   return (
     <div className="mx-auto w-full max-w-6xl space-y-5">
